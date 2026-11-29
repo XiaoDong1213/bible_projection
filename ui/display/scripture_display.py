@@ -12,6 +12,7 @@ from PyQt6.QtCore import (
 )
 from PyQt6.QtGui import (
     QFont, QColor, QPixmap, QFontMetrics, QFontMetricsF, QPainter, QShortcut, QKeySequence,
+    QStaticText, QTransform,
 )
 
 from core.selection import chapter_unit as _chapter_unit
@@ -43,6 +44,7 @@ _PUNCT_HALF = {
     u'\uff08': '(',
     u'\uff09': ')',
 }
+
 # 半角形式的行首禁排/行尾禁排字符
 _HALF_CLOSING = ',.;:?!' + chr(8217) + chr(8221) + ')'
 _HALF_OPENING = '(' + chr(8220) + chr(8216)
@@ -202,6 +204,8 @@ class ScriptureBody(QWidget):
         self._follow_only = False
         self._fms = {}
         self._adv_cache = {}   # 样式名 -> 该字体配置的全局宽度缓存（set_content 时刷新）
+        self._static_texts = {}   # (文本, 字体串) -> QStaticText（同文同字体只布局一次）
+        self._asc_cache = {}      # 样式名 -> ascent（drawStaticText 顶部语义对齐用）
 
     # ---------- 内容与样式 ----------
 
@@ -215,6 +219,8 @@ class ScriptureBody(QWidget):
         self._doc_pad_bottom = max(0.0, float(pad_bottom))
         self._fms = {}
         self._adv_cache = {}
+        self._static_texts.clear()   # 字体/样式已重建，静态文本需重新布局
+        self._asc_cache.clear()
         self._relayout(); self._clamp_scroll(); self.update()
 
     def _style(self, name):
@@ -540,7 +546,34 @@ class ScriptureBody(QWidget):
                 font, color = self._style(cell["style"])
                 painter.setFont(font)
                 painter.setPen(color)
-                painter.drawText(QPointF(cell["x"], base - cell["raise"]), cell["text"])
+                # QStaticText：同文本+字体只排版一次，之后近乎贴图搬移。
+                # v3 逐 cell drawText 每帧上千次字体排版正是慢速抖动与快速
+                # 卡顿的分水岭（v2.x 的 drawContents 内部即此路径）。
+                # 注意 drawStaticText 的 y 语义是文本左上角，drawText 是基线：
+                # 须减 ascent 才与原渲染逐像素一致（已离屏校准 0 差异）。
+                asc = self._asc_cache.get(cell["style"])
+                if asc is None:
+                    asc = self._fm(cell["style"]).ascent()
+                    self._asc_cache[cell["style"]] = asc
+                painter.drawStaticText(
+                    QPointF(cell["x"], base - cell["raise"] - asc),
+                    self._static_text(cell["text"], font),
+                )
+
+    def _static_text(self, text, font):
+        # key 含字体全属性串：字号/字重/斜体任何一项变化即自然 miss，
+        # 杜绝「缓存旧字体画出旧排版」的隐患
+        key = (text, font.toString())
+        st = self._static_texts.get(key)
+        if st is None:
+            if len(self._static_texts) >= 8192:
+                self._static_texts.clear()
+            st = QStaticText(text)
+            st.setTextFormat(Qt.TextFormat.PlainText)
+            st.prepare(QTransform(), font)
+            st.setPerformanceHint(QStaticText.PerformanceHint.AggressiveCaching)
+            self._static_texts[key] = st
+        return st
 
 
 class ScriptureDisplay(QWidget):

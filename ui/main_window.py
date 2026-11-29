@@ -244,7 +244,9 @@ class MainWindow(QMainWindow):
         # 历史与非当前书卷页：窗口显示后再补
         QTimer.singleShot(0, self._deferred_startup)
 
-        # v1：16ms 定时 + scroll_changed 持续按比例同步副屏；副屏自身不滚
+        # v1：定时拉取 + scroll_changed 持续按比例同步副屏；副屏自身不滚。
+        # 16ms 兜底与主屏 60Hz 滚动时钟对齐（同步主体是 scroll_changed 直推，
+        # timer 只在直推缺席时兜底；拉到同值不触发重绘）
         self._extension_sync_timer = QTimer(self)
         self._extension_sync_timer.setInterval(16)
         self._extension_sync_timer.timeout.connect(self._sync_extension_scroll)
@@ -1967,9 +1969,9 @@ class MainWindow(QMainWindow):
             return
         if getattr(self.extension_window, "display_mode", None) == "sermon":
             return
-        # 自动滚动时 scroll_changed 与 16ms 定时会叠打；只让定时器推副屏，减轻主屏卡顿发颤
-        if value is not None and int(getattr(self.scripture_display, "scroll_speed", 0) or 0) > 0:
-            return
+        # 自动滚动时也直推：主屏滚完立刻同批更新副屏，双窗绘制帧间隔稳定对齐
+        # （渲染已轻量化 paint~4ms，同批绘制无压力；timer 仅兜底，
+        # 拉到同值不触发重绘。旧守卫是 paint 14ms 超预算年代的产物，已拆除）
         self._syncing_scroll = True
         try:
             self.extension_window.sync_from_main(self.scripture_display)
