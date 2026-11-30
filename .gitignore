@@ -35,3 +35,4 @@ Desktop.ini
 # 会话数据与内部试验脚本
 .zcode/
 tools/_*
+.workbuddy/

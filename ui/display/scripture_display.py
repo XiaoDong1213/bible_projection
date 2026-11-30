@@ -930,7 +930,13 @@ class ScriptureDisplay(QWidget):
         if speed<=0:self.scroll_timer.stop(); self._scroll_clock.invalidate(); return
         self._apply_refresh_interval(); self._scroll_clock.restart()
         if not self.scroll_timer.isActive():self.scroll_timer.start()
-    def _apply_refresh_interval(self): self.scroll_timer.setInterval(max(8,int(round(1000.0/self._refresh_hz))))
+    def _apply_refresh_interval(self):
+        # 仅 1 档把节拍拉长到每拍正好 1 像素：1 档在 60Hz 下每帧只有 0.56px，
+        # 文字栅格化吸附后变成不规则跳格（颤）。其余档位保持原节拍，避免步长不均。
+        interval=1000.0/self._refresh_hz
+        if self.scroll_speed==1:
+            interval=max(interval,self._TICK_MS_LEGACY)
+        self.scroll_timer.setInterval(max(8,int(round(interval))))
     def _auto_scroll(self):
         if self.scroll_speed<=0:return
         if not self._scroll_clock.isValid():self._scroll_clock.start();return

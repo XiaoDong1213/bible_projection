@@ -10,6 +10,7 @@ from PyQt6.QtWidgets import (
     QDialog,
     QHBoxLayout,
     QLabel,
+    QMainWindow,
     QMessageBox,
     QProgressBar,
     QPushButton,
@@ -530,6 +531,24 @@ class UpdateController(QObject):
         self.prompt_install()
 
 
+def _resolve_host_window(widget: QWidget | None) -> QWidget | None:
+    """找到能挂底栏进度条的主窗口。
+
+    检查更新的入口分散在「关于」「帮助」等对话框里，QWidget.window()
+    对顶层对话框会返回对话框自身——它没有状态栏，进度条就无处可显示。
+    这里沿 parent 链向上找带 statusBar 的 QMainWindow，找不到再退回
+    window()，保证底栏控件始终挂在主窗口上。
+    """
+    if widget is None:
+        return None
+    node: QWidget | None = widget
+    while node is not None:
+        if isinstance(node, QMainWindow) and hasattr(node, "statusBar"):
+            return node
+        node = node.parentWidget()
+    return widget.window()
+
+
 def ensure_update_controller(window: QWidget) -> UpdateController:
     ctrl = getattr(window, "_update_controller", None)
     if isinstance(ctrl, UpdateController):
@@ -543,7 +562,7 @@ def shutdown_update_threads(window: QWidget | None) -> None:
     """关闭窗口时调用：停检查/下载线程。"""
     if window is None:
         return
-    host = window.window() if hasattr(window, "window") else window
+    host = _resolve_host_window(window)
     ctrl = getattr(host, "_update_controller", None)
     if isinstance(ctrl, UpdateController):
         ctrl.shutdown()
@@ -557,7 +576,7 @@ def shutdown_update_threads(window: QWidget | None) -> None:
 def run_update_check(parent: QWidget | None, *, quiet: bool = False) -> None:
     """检查更新。quiet=True 时仅在有新版本时询问是否后台下载。"""
 
-    host = parent.window() if parent is not None else None
+    host = _resolve_host_window(parent)
     if host is None:
         return
 
