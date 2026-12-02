@@ -177,7 +177,9 @@ class SlideStage(QGraphicsView):
         self._scene.setSceneRect(0, 0, self._logical_w, self._logical_h)
         self._populate_live_scene(doc, slide, prepare_anims=prepare_anims)
         self._fit_view()
-        if not hold_pix.isNull():
+        # 仅在「重建时避免露底」需要 hold；调用方随后会 release。
+        # 若 hold 仍是上一页的图，盖回去会表现为快翻时内容错页/缺块。
+        if not hold_pix.isNull() and self._slide is not None:
             self.hold_pixmap(hold_pix)
 
     def hot_refresh(self, doc: SermonDocument, slide: Slide, *, anim_cursor: int = 0):
@@ -759,14 +761,16 @@ class SlideStage(QGraphicsView):
             self._scene.removeItem(overlay)
         if host is not None and host.scene() is not None:
             self._scene.removeItem(host)
-        # 过渡结束：把新图升为 hold，供下面重建
+        # 无论正常结束还是被快翻打断：都把新图升为 hold，
+        # 否则 apply_end=False 会揭开底下旧场景，中间页看起来「空白/卡住」。
         if self._new_base_item is not None:
             pix = self._new_base_item.pixmap()
             if self._new_base_item.scene() is not None:
                 self._scene.removeItem(self._new_base_item)
             self._new_base_item = None
-            if apply_end and not pix.isNull():
+            if not pix.isNull():
                 self.hold_pixmap(pix)
+                self.set_old_snapshot(pix)
         if apply_end and cb:
             cb()
 
