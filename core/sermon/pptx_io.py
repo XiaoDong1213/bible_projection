@@ -529,6 +529,10 @@ def _text_wrap(shape) -> bool:
             wrap = (body.get("wrap") or "").lower()
             if wrap in ("none", "off"):
                 return False
+        # PPT 里的换行都是作者手动控制的（多段落 或 a:br），不依赖自动折行。
+        # 导入后字体被本机替换常变宽，若开自动换行会把原本一行折成两行、
+        # 溢出框高压到下一行文字上（标题/列表/短经文尤其明显）。统一关闭。
+        return False
     except Exception:
         pass
     return True
@@ -764,64 +768,157 @@ def _run_color_hex(run) -> str | None:
         return None
 
 
+def _shape_default_style(shape) -> dict:
+    """从 txBody/lstStyle 读文本框默认样式（颜色/字号/粗体/字体）。
+
+    许多 PPT（含 WPS）把整个文本框的颜色写在 lstStyle 的 defRPr，
+    run/段落上都是"继承"。导入器若只读 run，就会漏掉这些颜色。
+    """
+    out: dict = {}
+    try:
+        ns_a = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
+        tx = shape.text_frame._txBody
+        lst = tx.find(f"{ns_a}lstStyle")
+        if lst is None:
+            return out
+        # defPPr/lvl1pPr 的 defRPr 优先级：defPPr > lvl1pPr
+        def_rpr = None
+        for tag in ("defPPr", "lvl1pPr"):
+            ppr = lst.find(f"{ns_a}{tag}")
+            if ppr is not None:
+                rpr = ppr.find(f"{ns_a}defRPr")
+                if rpr is not None:
+                    def_rpr = rpr
+                    break
+        if def_rpr is None:
+            return out
+        solid = def_rpr.find(f"{ns_a}solidFill")
+        if solid is not None:
+            hx = _solid_fill_hex(solid)
+            if hx:
+                out["c"] = hx if hx.startswith("#") else f"#{hx}"
+        if def_rpr.get("sz"):
+            try:
+                out["sz_pt"] = float(def_rpr.get("sz")) / 100.0
+            except ValueError:
+                pass
+        if def_rpr.get("b") in ("1", "true"):
+            out["b"] = True
+        latin = def_rpr.find(f"{ns_a}latin")
+        if latin is not None and latin.get("typeface"):
+            out["f"] = str(latin.get("typeface"))
+    except Exception as exc:
+        logger.warning("lstStyle parse failed: %s", exc)
+    return out
+
+
 # 与 ui.sermon.text_format.RICH_RUNS_MARK 一致；避免 core→ui 依赖，本地编码
 _RICH_RUNS_MARK = "<!--bp-runs-->"
 
 
-def _encode_rich_runs(runs: list[tuple[str, str]]) -> str:
-    payload = [{"t": t, "c": c} for t, c in runs if t != ""]
+def _encode_rich_runs(runs: list[dict]) -> str:
+    """编码完整 run（t/c/f/s/b/i），只保留非继承字段。与 UI 端 bp-runs 格式一致。"""
+    payload: list[dict] = []
+    for r in runs:
+        t = str(r.get("t", ""))
+        if t == "":
+            continue
+        item: dict = {"t": t}
+        for key in ("c", "f", "s", "b", "i"):
+            if key in r and r[key] not in (None, ""):
+                item[key] = r[key]
+        payload.append(item)
     return _RICH_RUNS_MARK + json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
 
 
 def _shape_text_content(shape, sx: float = 1.0) -> tuple[str, ElementStyle]:
-    """导入文字：多色 run 写成 bp-runs JSON；单色仍用纯文本。"""
+    """导入文字：逐 run 保留字体/字号/粗斜体/颜色；无差异时仍用纯文本。"""
     style = _text_style_from_shape(shape, sx=sx)
     plain = _shape_plain_text(shape)
     if not plain:
         return "", style
 
+    defaults = _shape_default_style(shape)  # lstStyle 继承值
+    default_color = defaults.get("c") or style.color or "#FFFFFF"
+    default_font = defaults.get("f") or style.font_family
+    default_bold = defaults.get("b", style.bold)
+
     try:
-        runs: list[tuple[str, str]] = []
+        runs: list[dict] = []
         colors: set[str] = set()
+        styles_differ = False
         ns_a = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
         paragraphs = list(shape.text_frame.paragraphs)
         for pi, p in enumerate(paragraphs):
-            # 段落 defRPr 常有真正字色；run 空 solidFill 时继承它
-            para_color = _para_def_color_hex(p) or "#FFFFFF"
+            para_color = (
+                _para_def_color_hex(p) or default_color
+            )
             if pi > 0:
-                runs.append(("\n", para_color))
+                runs.append({"t": "\n", "c": para_color})
             try:
                 for child in p._p:
                     tag = child.tag.split("}")[-1]
-                    if tag == "r":
-                        t_el = child.find(f"{ns_a}t")
-                        t = "" if t_el is None or t_el.text is None else t_el.text
-                        t = _expand_pptx_tabs(t)
-                        if t == "":
-                            continue
-                        r_pr = child.find(f"{ns_a}rPr")
-                        color = _rpr_color_hex(r_pr) or para_color
-                        colors.add(color.upper())
-                        runs.append((t, color if color.startswith("#") else f"#{color}"))
-                    elif tag == "br":
-                        runs.append(("\n", para_color))
+                    if tag != "r":
+                        if tag == "br":
+                            runs.append({"t": "\n", "c": para_color})
+                        continue
+                    t_el = child.find(f"{ns_a}t")
+                    t = "" if t_el is None or t_el.text is None else t_el.text
+                    t = _expand_pptx_tabs(t)
+                    if t == "":
+                        continue
+                    r_pr = child.find(f"{ns_a}rPr")
+                    color = _rpr_color_hex(r_pr) or para_color
+                    if not color.startswith("#"):
+                        color = f"#{color}"
+                    colors.add(color.upper())
+                    # 逐 run 属性（相对整框默认，只记有差异或明确设定的）
+                    fname = ""
+                    if r_pr is not None:
+                        latin = r_pr.find(f"{ns_a}latin")
+                        if latin is not None and latin.get("typeface"):
+                            fname = str(latin.get("typeface"))
+                    font_pt = _run_font_pt_from_rpr(r_pr)
+                    bold = None
+                    if r_pr is not None and r_pr.get("b") in ("1", "true"):
+                        bold = True
+                    elif r_pr is not None and r_pr.get("b") in ("0", "false"):
+                        bold = False
+                    italic = None
+                    if r_pr is not None and r_pr.get("i") in ("1", "true"):
+                        italic = True
+                    run: dict = {"t": t, "c": color}
+                    if fname and fname != default_font:
+                        run["f"] = fname
+                    if font_pt is not None:
+                        px = _pt_to_canvas_px(font_pt, sx)
+                        if px != style.font_size:
+                            run["s"] = px
+                    if bold is not None and bold != default_bold:
+                        run["b"] = bold
+                    if italic is not None and italic != style.italic:
+                        run["i"] = italic
+                    if any(k in run for k in ("f", "s", "b", "i")):
+                        styles_differ = True
+                    runs.append(run)
             except Exception:
-                for run in p.runs:
-                    t = _expand_pptx_tabs(run.text or "")
+                for run_obj in p.runs:
+                    t = _expand_pptx_tabs(run_obj.text or "")
                     if not t:
                         continue
-                    color = _run_color_hex(run) or para_color
+                    color = _run_color_hex(run_obj) or para_color
+                    if not color.startswith("#"):
+                        color = f"#{color}"
                     colors.add(color.upper())
-                    runs.append((t, color if color.startswith("#") else f"#{color}"))
-        if len(colors) <= 1:
+                    runs.append({"t": t, "c": color})
+
+        # 颜色一致且字体也无差异 → 退回纯文本，取统一色写入整框 style
+        if len(colors) <= 1 and not styles_differ:
             if len(colors) == 1:
                 only = next(iter(colors))
                 style.color = only if only.startswith("#") else f"#{only}"
-            elif style.color in (None, "", "#FFFFFF"):
-                # 单段无 run 色时仍可能有 defRPr
-                hx = _para_def_color_hex(paragraphs[0]) if paragraphs else None
-                if hx:
-                    style.color = hx
+            else:
+                style.color = default_color
             return plain, style
         if style.color in (None, "", "#FFFFFF"):
             for c in colors:
@@ -832,6 +929,18 @@ def _shape_text_content(shape, sx: float = 1.0) -> tuple[str, ElementStyle]:
     except Exception as exc:
         logger.warning("rich text import failed: %s", exc)
         return plain, style
+
+
+def _run_font_pt_from_rpr(r_pr) -> float | None:
+    """从 rPr 直接读 sz（百分之一磅）。"""
+    if r_pr is None:
+        return None
+    try:
+        if r_pr.get("sz"):
+            return float(r_pr.get("sz")) / 100.0
+    except ValueError:
+        pass
+    return None
 
 
 def _group_local_scale(shape) -> tuple[float, float, int, int]:
@@ -1215,11 +1324,65 @@ def import_pptx(
         raise
 
 
+def _master_overlay_shapes(prs) -> list[dict]:
+    """提取母版/版式里铺满整页的非占位符填充形状（如半透明灰蒙版）。
+
+    PPT 里常在母版放一层 alpha 蒙版盖在背景图上，让正文更清晰。
+    这些形状不属于任何一页的 slide.shapes，导入时必须单独补上，
+    否则蒙版丢失、文字和背景对比不对。
+    """
+    out: list[dict] = []
+    P = "{http://schemas.openxmlformats.org/presentationml/2006/main}"
+    seen_keys: set[tuple] = set()
+    sources: list = []
+    for master in getattr(prs, "slide_masters", []):
+        sources.append(master)
+        sources.extend(getattr(master, "slide_layouts", []))
+    slide_area = float(getattr(prs, "slide_width", 0)) * float(getattr(prs, "slide_height", 0))
+    if slide_area <= 0:
+        return out
+    for src in sources:
+        for sh in getattr(src, "shapes", []):
+            try:
+                # 占位符跳过（标题/正文/页码等不是蒙版）
+                if sh._element.find(f".//{P}ph") is not None:
+                    continue
+                fill_hex, opacity = _shape_fill(sh)
+                if not fill_hex:
+                    continue
+                l = float(getattr(sh, "left", 0) or 0)
+                t = float(getattr(sh, "top", 0) or 0)
+                w = float(getattr(sh, "width", 0) or 0)
+                h = float(getattr(sh, "height", 0) or 0)
+                # 只取铺满整页（≥95% 面积）的层；小色块属于设计元素，不动
+                if w * h < slide_area * 0.95:
+                    continue
+                key = (fill_hex.upper(), round(opacity, 2), l, t, w, h)
+                if key in seen_keys:
+                    continue
+                seen_keys.add(key)
+                out.append(
+                    {
+                        "x": l,
+                        "y": t,
+                        "w": w,
+                        "h": h,
+                        "color": fill_hex,
+                        "opacity": opacity,
+                        "shape": _shape_geom_kind(sh),
+                    }
+                )
+            except Exception as exc:
+                logger.warning("master overlay parse failed: %s", exc)
+    return out
+
+
 def _import_pptx_body(prs, doc, store, sx: float, sy: float):
     from pptx.enum.shapes import MSO_SHAPE_TYPE
 
     skipped = {"n": 0}
     notes: list[str] = []
+    overlays = _master_overlay_shapes(prs)  # 母版整页蒙版层
 
     def _skip(reason: str) -> None:
         skipped["n"] += 1
@@ -1235,6 +1398,21 @@ def _import_pptx_body(prs, doc, store, sx: float, sy: float):
         )
         id_by_shape: dict[int, str] = {}
         group_els: dict[int, list[str]] = {}
+        # 母版整页蒙版：作为最底层元素加进来（背景图 z=-1000/-999，蒙版 z=-1 起）
+        if overlays:
+            for oi, ov in enumerate(overlays):
+                el = Element(
+                    id=new_id("el_"),
+                    type="shape",
+                    x=float(ov["x"]) * sx,
+                    y=float(ov["y"]) * sy,
+                    w=max(8.0, float(ov["w"]) * sx),
+                    h=max(8.0, float(ov["h"]) * sy),
+                    z=-len(overlays) + oi,
+                    shape=ov.get("shape") or "rect",
+                    style=ElementStyle(color=ov["color"], opacity=ov["opacity"]),
+                )
+                out.elements.append(el)
         z = 0
         for shape, abs_left, abs_top, abs_w, abs_h, gsx, gsy, group_stack in _iter_shapes(
             slide.shapes
