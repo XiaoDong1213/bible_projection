@@ -85,3 +85,7 @@ class DwmBorderlessCard(QFrame):
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QColor(t["surface_raised"]))
         p.drawPath(path)
+
+
+# 放在 DwmBorderlessCard 之后，避免 borderless_menu → ui.themes 循环导入
+from .borderless_menu import BorderlessMenu, estimate_menu_width, shortcut_text  # noqa: E402
