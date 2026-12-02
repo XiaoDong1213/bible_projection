@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtGui import QColor, QFontDatabase
+from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (
     QColorDialog,
     QFormLayout,
@@ -18,7 +18,9 @@ from PyQt6.QtWidgets import (
 )
 
 from core.sermon.model import Background, Element, Slide
+from ui.sermon.fonts import font_combo_family, populate_font_combo, set_font_combo_family
 from ui.sermon.styles import SermonComboBox
+from ui.sermon.text_format import recolor_rich_runs
 
 _TYPE_LABELS = {
     "text": "文本",
@@ -414,18 +416,7 @@ class PropertyPanel(QWidget):
         self.multi_section.hide()
 
     def _populate_fonts(self):
-        preferred = ("微软雅黑", "宋体", "黑体", "楷体", "仿宋", "Arial", "Times New Roman")
-        families = list(QFontDatabase.families())
-        seen: set[str] = set()
-        self.font_family.clear()
-        for name in preferred:
-            if name in families and name not in seen:
-                self.font_family.addItem(name)
-                seen.add(name)
-        for name in sorted(families, key=lambda s: s.casefold()):
-            if name not in seen:
-                self.font_family.addItem(name)
-                seen.add(name)
+        populate_font_combo(self.font_family)
 
     def set_selection(self, elements: list[Element]):
         """0 个：空提示；≥1：可对齐；≥2：批量改属性 + 对齐；≥3：可分布。"""
@@ -513,9 +504,7 @@ class PropertyPanel(QWidget):
         if texts:
             fam = self._common([(t.style.font_family or "微软雅黑") for t in texts])
             show_fam = fam or (texts[0].style.font_family or "微软雅黑")
-            if show_fam and self.font_family.findText(show_fam) < 0:
-                self.font_family.addItem(show_fam)
-            self.font_family.setCurrentText(show_fam)
+            set_font_combo_family(self.font_family, show_fam)
             size = self._common([t.style.font_size for t in texts])
             self.font_size.setValue(int(size if size is not None else texts[0].style.font_size))
             color = self._common([t.style.color for t in texts])
@@ -588,10 +577,7 @@ class PropertyPanel(QWidget):
             self.shape_section.setVisible(is_shape)
             if is_text:
                 style = element.style
-                fam = style.font_family or "微软雅黑"
-                if fam and self.font_family.findText(fam) < 0:
-                    self.font_family.addItem(fam)
-                self.font_family.setCurrentText(fam)
+                set_font_combo_family(self.font_family, style.font_family or "微软雅黑")
                 self.font_size.setValue(style.font_size)
                 self._font_color = style.color
                 self._update_color_btn(self.font_color_btn, self._font_color)
@@ -699,11 +685,15 @@ class PropertyPanel(QWidget):
                 el.h = float(max(1, self.spin_h.value()))
             elif el.type == "text":
                 if key == "font_family":
-                    el.style.font_family = self.font_family.currentText().strip() or "微软雅黑"
+                    el.style.font_family = font_combo_family(self.font_family)
                 elif key == "font_size":
                     el.style.font_size = int(self.font_size.value())
                 elif key == "font_color":
                     el.style.color = self._font_color
+                    # 富文本每个 run 自带颜色，会盖住整框颜色；同步改写
+                    new_content = recolor_rich_runs(el.content, self._font_color)
+                    if new_content is not None:
+                        el.content = new_content
                 elif key == "bold":
                     el.style.bold = self.bold_btn.isChecked()
                 elif key == "italic":
@@ -728,7 +718,7 @@ class PropertyPanel(QWidget):
         el.w = float(max(1, self.spin_w.value()))
         el.h = float(max(1, self.spin_h.value()))
         if el.type == "text":
-            el.style.font_family = self.font_family.currentText().strip() or "微软雅黑"
+            el.style.font_family = font_combo_family(self.font_family)
             el.style.font_size = int(self.font_size.value())
             el.style.color = self._font_color
             el.style.bold = self.bold_btn.isChecked()
