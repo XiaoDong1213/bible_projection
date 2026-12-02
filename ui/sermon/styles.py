@@ -326,7 +326,7 @@ QWidget#sermonPropertyPanel QComboBox QAbstractItemView,
 QWidget#sermonAnimPanel QComboBox QAbstractItemView {{
     background: {t['surface_raised']};
     color: {t['text']};
-    border: 1px solid {t['border']};
+    border: none;
     border-radius: {r['sm']}px;
     selection-background-color: {t['accent']};
     selection-color: #FFFFFF;
@@ -506,7 +506,7 @@ QToolBar#sermonToolBar QComboBox::down-arrow {{
 QToolBar#sermonToolBar QComboBox QAbstractItemView {{
     background: {t['surface_raised']};
     color: {t['text']};
-    border: 1px solid {t['border']};
+    border: none;
     border-radius: {r['sm']}px;
     selection-background-color: {t['accent']};
     selection-color: #FFFFFF;
@@ -533,13 +533,14 @@ QListWidget#sermonSlideListView {{
     outline: none;
     padding: 2px;
 }}
+/* PPT 式缩略图：浅底细边、页码小字、选中细蓝框（不要粗圆角大蓝底） */
 QListWidget#sermonSlideListView::item {{
-    background: {t['control']};
+    background: {t['surface_raised']};
     color: {t['text_muted']};
     border: 1px solid {t['border']};
-    border-radius: {r['md']}px;
-    padding: 6px 4px 4px 4px;
-    margin: 0 0 6px 0;
+    border-radius: 3px;
+    padding: 4px 4px 2px 4px;
+    margin: 0 0 4px 0;
 }}
 QListWidget#sermonSlideListView::item:hover {{
     background: {t['control_hover']};
@@ -547,9 +548,8 @@ QListWidget#sermonSlideListView::item:hover {{
     color: {t['text']};
 }}
 QListWidget#sermonSlideListView::item:selected {{
-    background: {a['sermon_soft']};
+    background: {t['surface_raised']};
     border: 2px solid {a['sermon']};
-    border-left: 4px solid {a['sermon']};
     color: {a['sermon_text']};
     font-weight: 600;
 }}
@@ -652,15 +652,21 @@ QPushButton#sermonToolbarButton {{
 """
 
 
-from PyQt6.QtCore import QSize, Qt
+from PyQt6.QtCore import QPoint, QSize, Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QPalette
 from PyQt6.QtWidgets import (
+    QAbstractItemView,
     QComboBox,
     QListView,
+    QListWidget,
+    QListWidgetItem,
     QSizePolicy,
     QStyledItemDelegate,
     QStyleOptionViewItem,
+    QVBoxLayout,
 )
+
+from ui.themes import DwmBorderlessCard
 
 
 _ITEM_ROW_MIN = 44  # 可视行高，避免末项被裁切
@@ -677,56 +683,27 @@ class _SermonComboItemDelegate(QStyledItemDelegate):
 
 
 class _SermonComboListView(QListView):
-    """下拉列表：无滚动条；滚轮只换高亮；到顶/底不再空滑。"""
+    """下拉列表：像素滚动 + 需要时出滚动条（字体等长列表可快滑）。"""
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.setVerticalScrollMode(QListView.ScrollMode.ScrollPerItem)
+        self.setVerticalScrollMode(QListView.ScrollMode.ScrollPerPixel)
+        self.setHorizontalScrollMode(QListView.ScrollMode.ScrollPerPixel)
         self.setAutoScroll(False)
-
-    def wheelEvent(self, event):
-        model = self.model()
-        if model is None or model.rowCount() <= 0:
-            event.accept()
-            return
-        idx = self.currentIndex()
-        row = idx.row() if idx.isValid() else 0
-        delta = event.angleDelta().y()
-        if delta == 0:
-            delta = event.angleDelta().x()
-        if delta > 0:
-            row = max(0, row - 1)
-        elif delta < 0:
-            row = min(model.rowCount() - 1, row + 1)
-        else:
-            event.accept()
-            return
-        new_idx = model.index(row, 0)
-        self.setCurrentIndex(new_idx)
-        # EnsureVisible：到顶/底不再往空处滑
-        self.scrollTo(new_idx, QListView.ScrollHint.EnsureVisible)
-        event.accept()
-
-    def scrollContentsBy(self, dx: int, dy: int):
-        # 钳制：内容不足一屏时禁止纵向位移，避免空滑
-        bar = self.verticalScrollBar()
-        if bar is not None and bar.maximum() <= 0 and dy != 0:
-            super().scrollContentsBy(dx, 0)
-            return
-        super().scrollContentsBy(dx, dy)
+        # 跟手拖滑，避免快滚时只跳选中、中间空白
+        self.setUniformItemSizes(True)
 
 
 def combo_popup_qss(theme: str = "dark") -> str:
+    """弹出列表：无外框矩形，圆角浮层（与经文/设置侧观感一致）。"""
     t = theme_tokens(theme)
-    r = RADIUS
     return f"""
 QAbstractItemView, QListView {{
     background: {t['surface_raised']};
     color: {t['text']};
-    border: 1px solid {t['border']};
-    border-radius: {r['sm']}px;
+    border: none;
     outline: none;
     padding: 4px;
 }}
@@ -749,25 +726,159 @@ QAbstractItemView::item:selected:hover, QListView::item:selected:hover {{
     background: {t['accent_hover']};
     color: #FFFFFF;
 }}
+QScrollBar:vertical {{
+    background: transparent;
+    width: 10px;
+    margin: 4px 2px 4px 0;
+}}
+QScrollBar::handle:vertical {{
+    background: {t['border_strong']};
+    border-radius: 4px;
+    min-height: 24px;
+}}
+QScrollBar::handle:vertical:hover {{
+    background: {t['text_faint']};
+}}
+QScrollBar::add-line:vertical,
+QScrollBar::sub-line:vertical,
+QScrollBar::add-page:vertical,
+QScrollBar::sub-page:vertical {{
+    background: transparent;
+    height: 0;
+}}
 """
 
 
 def combo_frame_qss(theme: str = "dark") -> str:
     t = theme_tokens(theme)
-    return f"QFrame {{ background: {t['surface_raised']}; border: none; }}"
+    return (
+        f"QFrame, QWidget {{ background: {t['surface_raised']}; "
+        f"border: none; outline: none; }}"
+    )
+
+
+class _BorderlessComboPopup(DwmBorderlessCard):
+    """下拉列表浮层：不用 QComboBox 原生 Popup（那圈框的来源）。"""
+
+    def __init__(self, combo: "SermonComboBox", theme: str = "dark"):
+        super().__init__(combo.window() if combo is not None else None, radius=10)
+        self._combo = combo
+        self.set_theme(theme or "dark")
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(4, 4, 4, 4)
+        lay.setSpacing(0)
+        self.list = QListWidget(self)
+        self.list.setObjectName("sermonBorderlessComboList")
+        self.list.setUniformItemSizes(True)
+        self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.list.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.list.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.list.itemClicked.connect(self._on_item)
+        lay.addWidget(self.list)
+        self._apply_list_qss()
+
+    def _apply_list_qss(self):
+        t = theme_tokens(self._theme)
+        self.list.setStyleSheet(
+            f"""
+            QListWidget#sermonBorderlessComboList {{
+                background: transparent;
+                color: {t['text']};
+                border: none;
+                outline: none;
+                padding: 0;
+            }}
+            QListWidget#sermonBorderlessComboList::item {{
+                min-height: {_ITEM_ROW_MIN}px;
+                padding: 4px 12px;
+                border: none;
+                border-radius: 4px;
+                color: {t['text']};
+            }}
+            QListWidget#sermonBorderlessComboList::item:hover {{
+                background: {t['control_hover']};
+                color: {t['text']};
+            }}
+            QListWidget#sermonBorderlessComboList::item:selected {{
+                background: {t['accent']};
+                color: #FFFFFF;
+            }}
+            QScrollBar:vertical {{
+                background: transparent;
+                width: 10px;
+                margin: 4px 2px 4px 0;
+            }}
+            QScrollBar::handle:vertical {{
+                background: {t['border_strong']};
+                border-radius: 4px;
+                min-height: 24px;
+            }}
+            QScrollBar::add-line:vertical,
+            QScrollBar::sub-line:vertical,
+            QScrollBar::add-page:vertical,
+            QScrollBar::sub-page:vertical {{
+                background: transparent;
+                height: 0;
+            }}
+            """
+        )
+
+    def rebuild(self, filter_text: str = ""):
+        combo = self._combo
+        self.list.clear()
+        needle = (filter_text or "").strip().casefold()
+        current = combo.currentIndex() if combo is not None else -1
+        select_row = -1
+        for i in range(combo.count() if combo is not None else 0):
+            text = combo.itemText(i)
+            if needle and needle not in (text or "").casefold():
+                continue
+            item = QListWidgetItem(text)
+            item.setData(Qt.ItemDataRole.UserRole, i)
+            self.list.addItem(item)
+            if i == current:
+                select_row = self.list.count() - 1
+        if select_row >= 0:
+            self.list.setCurrentRow(select_row)
+            self.list.scrollToItem(self.list.item(select_row))
+        long_list = self.list.count() > _POPUP_MAX_ROWS or bool(
+            getattr(combo, "_searchable", False)
+        )
+        self.list.setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOn
+            if long_list
+            else Qt.ScrollBarPolicy.ScrollBarAsNeeded
+        )
+        rows = min(_POPUP_MAX_ROWS, max(1, self.list.count()))
+        width = max(int(combo.width()) if combo is not None else 160, 120)
+        height = _ITEM_ROW_MIN * rows + 12
+        self.list.setFixedSize(width, height)
+        self.setFixedSize(width + 8, height + 8)
+
+    def _on_item(self, item: QListWidgetItem):
+        if item is None or self._combo is None:
+            self.close()
+            return
+        idx = int(item.data(Qt.ItemDataRole.UserRole) or -1)
+        if idx >= 0:
+            self._combo.setCurrentIndex(idx)
+            # 可编辑框同步显示名
+            self._combo.setEditText(self._combo.itemText(idx))
+            self._combo.activated.emit(idx)
+        self.close()
 
 
 class SermonComboBox(QComboBox):
-    """讲篇下拉：与「显示设置 / 字体」同一弹出路径。
+    """讲篇下拉：自绘无框浮层（与经文「扩展显示」同路径），不用 Qt Popup。"""
 
-    一律 editable（Windows 上不可编辑框走另一套原生弹出，QSS 常失效）。
-    searchable=False 时输入框只读，点击即弹出，外观仍与字体框一致。
-    """
+    popup_opened = pyqtSignal()
+    popup_closed = pyqtSignal()
 
     def __init__(self, parent=None, *, searchable: bool = False):
         super().__init__(parent)
         self._sermon_theme = "dark"
         self._searchable = bool(searchable)
+        self._borderless_popup: _BorderlessComboPopup | None = None
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.setMaxVisibleItems(_POPUP_MAX_ROWS)
         self.setSizeAdjustPolicy(
@@ -775,11 +886,11 @@ class SermonComboBox(QComboBox):
         )
         self.setMinimumContentsLength(6)
         self.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
-        # 关键：与字体框同一弹出路径
         self.setEditable(True)
+        # 关掉补全弹层：它也是 QPopup，会再画一圈框
+        self.setCompleter(None)
         self._apply_edit_mode()
         polish_sermon_combo(self, self._sermon_theme)
-
 
     def _apply_edit_mode(self):
         edit = self.lineEdit()
@@ -791,81 +902,77 @@ class SermonComboBox(QComboBox):
             if self._searchable
             else Qt.CursorShape.PointingHandCursor
         )
-        if not self._searchable and not getattr(edit, "_sermon_popup_click", False):
-            # 只读：点击即弹出（与字体框同路径，但不允许打字）
+        if not getattr(edit, "_sermon_popup_click", False):
             def _press(_ev, box=self):
                 box.showPopup()
 
             edit.mousePressEvent = _press  # type: ignore[method-assign]
             edit._sermon_popup_click = True
+        if self._searchable and not getattr(edit, "_sermon_filter_hook", False):
+            edit.textEdited.connect(self._on_filter_text)
+            edit._sermon_filter_hook = True
+
+    def _on_filter_text(self, text: str):
+        popup = self._borderless_popup
+        if popup is not None and popup.isVisible():
+            popup.rebuild(text)
 
     def set_sermon_theme(self, theme: str):
         self._sermon_theme = theme or "dark"
         polish_sermon_combo(self, self._sermon_theme)
         self._apply_edit_mode()
-
-    def _target_width(self) -> int:
-        w = int(self.width())
-        if self.sizePolicy().horizontalPolicy() == QSizePolicy.Policy.Fixed:
-            return max(w, 72)
-        return max(w, 1)
-
-    def _visible_rows(self) -> int:
-        return min(_POPUP_MAX_ROWS, max(1, self.count()))
-
-    def _row_height(self) -> int:
-        view = self.view()
-        hint = 0
-        if view is not None and self.count() > 0:
-            hint = int(view.sizeHintForRow(0) or 0)
-        # 取实测与下限较大者，防止裁切末项
-        return max(hint, _ITEM_ROW_MIN)
-
-    def _popup_height(self) -> int:
-        return self._row_height() * self._visible_rows() + _POPUP_PAD
-
-    def _prepare_popup_geometry(self):
-        """弹出前锁宽高：项数 ≤8 全显；>8 只开 8 行。"""
-        visible = self._visible_rows()
-        self.setMaxVisibleItems(visible)
-        width = self._target_width()
-        # 先设样式再量行高
-        height = self._popup_height()
-        view = self.view()
-        view.setMinimumSize(width, height)
-        view.setMaximumSize(width, height)
-        view.setFixedSize(width, height)
-        container = view.parentWidget()
-        if container is not None:
-            container.setMinimumSize(width, height)
-            container.setMaximumSize(width, height)
-            container.setFixedSize(width, height)
+        if self._borderless_popup is not None:
+            self._borderless_popup.set_theme(self._sermon_theme)
+            self._borderless_popup._apply_list_qss()
 
     def showPopup(self):
-        completer = self.completer()
-        if completer is not None and completer.popup() is not None:
-            completer.popup().hide()
+        # 不用 super().showPopup()：原生 Popup 必带直角黑框
+        old = self._borderless_popup
+        if old is not None and old.isVisible():
+            old.close()
+            return
+        if old is not None:
+            old.deleteLater()
+        popup = _BorderlessComboPopup(self, self._sermon_theme)
+        popup.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+        self._borderless_popup = popup
+        popup.destroyed.connect(self._on_borderless_popup_destroyed)
+        needle = ""
+        if self._searchable and self.lineEdit() is not None:
+            needle = self.lineEdit().text()
+            # 打开时若编辑框是当前项全文，不过滤，方便直接滚选
+            if needle == self.currentText():
+                needle = ""
+        popup.rebuild(needle)
+        origin = self.mapToGlobal(QPoint(0, self.height()))
+        popup.move(origin)
+        # 防溢出
+        screen = self.window().screen() if self.window() is not None else None
+        if screen is not None:
+            avail = screen.availableGeometry()
+            pos = popup.pos()
+            if pos.x() + popup.width() > avail.right():
+                pos.setX(max(avail.left(), avail.right() - popup.width()))
+            if pos.y() + popup.height() > avail.bottom():
+                pos.setY(max(avail.top(), self.mapToGlobal(QPoint(0, 0)).y() - popup.height()))
+            popup.move(pos)
+        self.popup_opened.emit()
+        popup.show()
+        popup.raise_()
 
-        theme = getattr(self, "_sermon_theme", "dark")
-        polish_sermon_combo(self, theme)
-        self._prepare_popup_geometry()
-
-        view = self.view()
-        view.setAutoFillBackground(True)
-        super().showPopup()
-
-        # 弹出后再钉一次：短列表禁止 Qt 撑出空洞
-        self._prepare_popup_geometry()
-        popup = view.window()
-        if popup is not None and popup is not self.window():
-            popup.setAutoFillBackground(True)
-            popup.setStyleSheet(combo_frame_qss(theme))
-            popup.setFixedSize(self._target_width(), self._popup_height())
-            popup.raise_()
+    def _on_borderless_popup_destroyed(self, *_args):
+        self._borderless_popup = None
+        self.popup_closed.emit()
 
     def hidePopup(self):
-        super().hidePopup()
-        self.setMaxVisibleItems(_POPUP_MAX_ROWS)
+        popup = self._borderless_popup
+        if popup is not None:
+            popup.close()
+        # 兼容仍走到原生路径的兜底
+        try:
+            super().hidePopup()
+        except Exception:
+            pass
 
 
 def polish_sermon_combo(combo: QComboBox, theme: str = "dark") -> None:
@@ -893,8 +1000,17 @@ def polish_sermon_combo(combo: QComboBox, theme: str = "dark") -> None:
         combo.setView(view)
     view.setUniformItemSizes(True)
     view.setTextElideMode(Qt.TextElideMode.ElideRight)
-    view.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    # 字体等长列表：始终露出竖条，短列表 AsNeeded 自然隐藏
+    long_list = combo.count() > _POPUP_MAX_ROWS or bool(
+        getattr(combo, "_searchable", False)
+    )
+    view.setVerticalScrollBarPolicy(
+        Qt.ScrollBarPolicy.ScrollBarAlwaysOn
+        if long_list
+        else Qt.ScrollBarPolicy.ScrollBarAsNeeded
+    )
     view.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    view.setVerticalScrollMode(QListView.ScrollMode.ScrollPerPixel)
     view.setAutoScroll(False)
     view.setSpacing(0)
     view.setItemDelegate(_SermonComboItemDelegate(view))
@@ -912,47 +1028,6 @@ def polish_sermon_combo(combo: QComboBox, theme: str = "dark") -> None:
 
     if "QComboBox QAbstractItemView" in (combo.styleSheet() or ""):
         combo.setStyleSheet("")
-
-    if isinstance(combo, SermonComboBox):
-        return
-
-    if getattr(combo, "_sermon_popup_hooked", False):
-        return
-
-    def show_popup_wrapped():
-        th = getattr(combo, "_sermon_theme", theme)
-        polish_sermon_combo(combo, th)
-        n = max(1, combo.count())
-        visible = min(_POPUP_MAX_ROWS, n)
-        combo.setMaxVisibleItems(visible)
-        width = max(int(combo.width()), 1)
-        height = _ITEM_ROW_MIN * visible + _POPUP_PAD
-        hint = int(view.sizeHintForRow(0) or 0)
-        if hint > _ITEM_ROW_MIN:
-            height = hint * visible + _POPUP_PAD
-        view.setMinimumSize(width, height)
-        view.setMaximumSize(width, height)
-        view.setFixedSize(width, height)
-        container = view.parentWidget()
-        if container is not None:
-            container.setMinimumSize(width, height)
-            container.setMaximumSize(width, height)
-            container.setFixedSize(width, height)
-        view.setAutoFillBackground(True)
-        QComboBox.showPopup(combo)
-        view.setFixedSize(width, height)
-        if container is not None:
-            container.setFixedSize(width, height)
-        popup = view.window()
-        if popup is not None and popup is not combo.window():
-            popup.setAutoFillBackground(True)
-            popup.setStyleSheet(combo_frame_qss(th))
-            popup.setFixedSize(width, height)
-            popup.raise_()
-        combo.setMaxVisibleItems(_POPUP_MAX_ROWS)
-
-    combo.showPopup = show_popup_wrapped  # type: ignore[method-assign]
-    combo._sermon_popup_hooked = True
 
 
 def apply_sermon_theme(widget, theme: str = "dark") -> None:
