@@ -27,10 +27,11 @@ def test_badge_fixed_width_across_states():
         ("scripture_focus", "投影中 · 经文"),
         ("app_lost", "投影中 · 未激活"),
         ("sermon", "投影中 · 讲篇"),
+        ("sermon_hold", "投影中 · 讲篇"),
     ):
         tb.mode_badge.set_state(mode, text)
         widths.add(tb.mode_badge.width())
-    assert len(widths) == 1, f"五态宽度应一致: {widths}"
+    assert len(widths) == 1, f"各态宽度应一致: {widths}"
 
 
 def test_badge_text_uses_spaced_dot():
@@ -136,10 +137,28 @@ def test_badge_yellow_when_focus_blocks_hotkeys():
         box.close()
 
 
-def test_badge_sermon_green_and_ignores_focus(monkeypatch):
+def test_badge_sermon_green_when_hotkey_live(monkeypatch):
     mw = _make_main_window_stub()
     monkeypatch.setattr("ui.main_window.QApplication.activeWindow", lambda *a: mw)
     mw.sermon_controller.active = True
     mw._projection_channel = "sermon"
     mw._update_mode_badge()
     assert mw.toolbar.mode_badge._mode == "sermon"
+
+
+def test_badge_sermon_yellow_when_focus_blocks(monkeypatch):
+    """讲篇放映中焦点在输入框：翻页按键暂不生效 → 黄。"""
+    mw = _make_main_window_stub()
+    monkeypatch.setattr("ui.main_window.QApplication.activeWindow", lambda *a: mw)
+    mw.sermon_controller.active = True
+    mw._projection_channel = "sermon"
+    box = QLineEdit()
+    box.show()
+    box.setFocus()
+    _APP.processEvents()
+    try:
+        mw._update_mode_badge()
+        if mw._focus_blocks_nav_shortcuts():
+            assert mw.toolbar.mode_badge._mode == "sermon_hold"
+    finally:
+        box.close()

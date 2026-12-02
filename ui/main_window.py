@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import sys
+import time
 
 logger = logging.getLogger(__name__)
 
@@ -404,10 +405,10 @@ class MainWindow(QMainWindow):
         return bool(self.sermon_controller.active or self._deck_presenting())
 
     def _update_mode_badge(self):
-        """顶栏投影状态胶囊（颜色即信息）：未投影=灰；投影中·经文=黄/绿
-        （黄=按键暂不生效：焦点在输入框/列表，或焦点在扩展窗、对话框等
-        其他本软件窗口——主窗口快捷键此时不触发；绿=按键生效）；
-        投影中·讲篇=绿；本软件窗口未激活（切到别的软件）=红，按键必然无效。"""
+        """顶栏投影状态胶囊（颜色即信息）：未投影=灰；投影中·经文/讲篇=黄/绿
+        （黄=翻页或速度档按键暂不生效：焦点在输入框/列表，或焦点在扩展窗、
+        对话框等其他本软件窗口——主窗口快捷键此时不触发；绿=按键生效）；
+        本软件窗口未激活（切到别的软件）=红，按键必然无效。"""
         tb = getattr(self, "toolbar", None)
         if tb is None or not hasattr(tb, "set_mode_badge"):
             return
@@ -423,13 +424,17 @@ class MainWindow(QMainWindow):
                 return
             ch = "讲篇" if self._projection_channel == "sermon" else "经文"
             page = self._sermon_session_status_text()
+            keys_ok = self._nav_keys_effective()
             tip = f"放映中 · 观众看{ch}"
             if page:
                 tip = f"{tip} {page}"
+            if not keys_ok:
+                tip = f"{tip}（焦点在输入框或其他窗口，翻页按键暂不生效）"
             if ch == "讲篇":
-                tb.set_mode_badge("投影中 · 讲篇", tip=tip, mode="sermon")
+                mode = "sermon" if keys_ok else "sermon_hold"
+                tb.set_mode_badge("投影中 · 讲篇", tip=tip, mode=mode)
             else:
-                mode = "scripture_focus" if self._nav_keys_effective() else "scripture"
+                mode = "scripture_focus" if keys_ok else "scripture"
                 tb.set_mode_badge("投影中 · 经文", tip=tip, mode=mode)
         elif ext_visible:
             if app_lost:
@@ -1609,6 +1614,24 @@ class MainWindow(QMainWindow):
         last = getattr(self, "_last_sermon_index", -1)
         forward = index >= last
         self._last_sermon_index = index
+
+        # 上一页过渡还在播 / 连翻过快：打断并瞬切终态，避免入场动画没播完就翻走变成「缺标题」
+        now = time.monotonic()
+        last_t = float(getattr(self, "_sermon_slide_change_at", 0.0) or 0.0)
+        rapid = (now - last_t) < 0.22
+        self._sermon_slide_change_at = now
+        busy = (
+            getattr(stage, "_page_anim", None) is not None
+            or getattr(stage, "_new_base_item", None) is not None
+        )
+        if busy:
+            stage._stop_page_transition(apply_end=False)
+            use_transition = False
+        if busy or rapid:
+            use_transition = False
+            pending_reveal = True
+            ctrl.anim_cursor = len(slide.sorted_animations())
+
         prepare = not pending_reveal
 
         old_pix = stage.take_old_snapshot()
@@ -1646,20 +1669,26 @@ class MainWindow(QMainWindow):
             stage.flush_pending_hot()
             if not pending_reveal and hasattr(ctrl, "maybe_auto_start"):
                 QTimer.singleShot(50, self._after_sermon(gen, ctrl.maybe_auto_start))
-            QTimer.singleShot(400, self._after_sermon(gen, _mirror_editor))
             QTimer.singleShot(
-                450,
+                0,
                 self._after_sermon(gen, lambda: self._prefetch_next_sermon_slide(doc, index)),
             )
             QTimer.singleShot(50, self._after_sermon(gen, self._update_session_chrome))
 
-        def _commit_scene():
+        def _commit_scene(*, defer_rebuild: bool = True):
             if not self._sermon_alive(gen) or self.extension_window is None:
                 return
             if not new_pix.isNull():
                 stage.hold_pixmap(new_pix)
                 stage.set_old_snapshot(new_pix)
-            QTimer.singleShot(0, self._after_sermon(gen, _rebuild_live))
+            if defer_rebuild:
+                QTimer.singleShot(0, self._after_sermon(gen, _rebuild_live))
+            else:
+                _rebuild_live()
+
+        # 编辑器预览立即跟随目标页，不等副屏过渡动画播完。
+        # 否则快速翻页时预览总比副屏慢一截（原为过渡后再延迟 400ms 镜像）。
+        _mirror_editor()
 
         if (
             use_transition
@@ -1672,7 +1701,8 @@ class MainWindow(QMainWindow):
                 kind, dur, old_pix, new_pix, forward=forward, on_done=_commit_scene
             )
         else:
-            _commit_scene()
+            # 瞬切同步重建，避免再等一帧被下一次快翻 gen 作废
+            _commit_scene(defer_rebuild=False)
 
     def _channel_fade_wait_ms(self) -> int:
         try:
@@ -1712,9 +1742,11 @@ class MainWindow(QMainWindow):
         if self.extension_window and self._projection_channel == "sermon":
             self.extension_window.slide_stage.play_steps(batch)
         cursor = int(self.sermon_controller.anim_cursor)
-        # 主屏预览稍晚一帧跟播，避免和副屏抢同一帧；仍用 play_steps 播动画
+        # 主屏预览立刻跟播（再拖一帧容易被快翻 gen 作废，出现扩展屏有字、预览缺标题）
+        self._deferred_step_chrome(list(batch), cursor)
+        # 仍挂一帧兜底：若当时 present_stage 还没切可见
         QTimer.singleShot(
-            40,
+            0,
             self._after_sermon(
                 gen, lambda b=list(batch), c=cursor: self._deferred_step_chrome(b, c)
             ),

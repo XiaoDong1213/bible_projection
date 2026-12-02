@@ -118,11 +118,18 @@ class ColorPreviewSlot(QWidget):
 
 class ProjectionBadge(QWidget):
     """投影状态胶囊：圆点 + 状态文字，颜色即信息——
-    灰 = 未投影；黄 = 投影中但此刻按速度档无效（焦点在输入框等）；
+    灰 = 未投影；黄 = 投影中但此刻翻页/速度档按键无效（焦点在输入框等）；
     绿 = 按键生效；红 = 本软件窗口未激活（切到别的软件，按键必然无效）。"""
 
     HEIGHT = 30
-    MODES = ("idle", "scripture", "scripture_focus", "app_lost", "sermon")
+    MODES = (
+        "idle",
+        "scripture",
+        "scripture_focus",
+        "app_lost",
+        "sermon",
+        "sermon_hold",
+    )
     # 宽度按最长状态文本算，所有状态同宽——切换不跳长度
     STATE_TEXTS = (
         "未投影",
@@ -164,7 +171,8 @@ class ProjectionBadge(QWidget):
             "scripture": "投影中 · 经文（黄=焦点在输入框，速度档按键暂不生效）",
             "scripture_focus": "投影中 · 经文（速度档按键生效）",
             "app_lost": "本窗口未激活——点击本软件窗口后才能用键盘控制投影",
-            "sermon": "投影中 · 讲篇",
+            "sermon": "投影中 · 讲篇（翻页按键生效）",
+            "sermon_hold": "投影中 · 讲篇（黄=焦点在输入框等，翻页按键暂不生效）",
         }
         self.setToolTip(tips.get(self._mode, ""))
 
@@ -178,7 +186,7 @@ class ProjectionBadge(QWidget):
                 QColor(tokens.get("control", "#1A1F2A")),
                 QColor(tokens.get("text_muted", "#93A0B4")),
             )
-        if self._mode == "scripture":
+        if self._mode in ("scripture", "sermon_hold"):
             return self._soft(tokens.get("warning", "#EAB308")), QColor(
                 tokens.get("warning", "#EAB308")
             )
@@ -1447,7 +1455,7 @@ class ToolBarWidget(QWidget):
         AboutDialog(self.window()).exec()
 
     def set_mode_badge(self, text: str, *, tip: str | None = None, mode: str = "idle"):
-        """更新投影状态胶囊；mode: idle=未投影 / scripture=投影中·经文 / sermon=投影中·讲篇。"""
+        """更新投影状态胶囊；mode 见 ProjectionBadge.MODES（经文/讲篇均有绿·黄）。"""
         if self.mode_badge is None:
             return
         self.mode_badge.set_state(mode, text)
