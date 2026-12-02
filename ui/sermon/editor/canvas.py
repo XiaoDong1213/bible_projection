@@ -17,6 +17,7 @@ from PyQt6.QtGui import (
 from PyQt6.QtWidgets import (
     QGraphicsEllipseItem,
     QGraphicsItem,
+    QGraphicsLineItem,
     QGraphicsPixmapItem,
     QGraphicsRectItem,
     QGraphicsScene,
@@ -30,11 +31,30 @@ from ui.sermon.text_format import (
     apply_text_content,
     apply_text_line_spacing,
     apply_text_tab_stops,
+    content_is_multistyle,
+    document_to_rich_runs,
+    encode_rich_runs_ex,
     fit_text_item_height,
+    is_rich_runs,
     is_text_placeholder,
     plain_from_content,
     resolve_qfont,
 )
+
+
+def _runs_need_rich_storage(runs: list[dict]) -> bool:
+    """文档里是否出现多种颜色/字体（含「只改了选区颜色」）。"""
+    keys: list[tuple] = []
+    for r in runs or []:
+        text = r.get("t") or ""
+        if not text or text == "\n":
+            continue
+        keys.append(
+            (r.get("c"), r.get("f"), r.get("s"), r.get("b"), r.get("i"))
+        )
+    if not keys:
+        return False
+    return len(set(keys)) > 1
 
 _HANDLE_ROLES = ("nw", "n", "ne", "e", "se", "s", "sw", "w")
 _HANDLE_CURSORS = {
@@ -113,7 +133,7 @@ def render_slide_thumbnail(
         bg.setBrush(QBrush(color))
     for element in sorted(slide.elements, key=lambda e: e.z):
         if element.type == "text":
-            scene.addItem(TextElementItem(element))
+            scene.addItem(TextElementItem(element, show_placeholder=False))
         elif element.type == "image":
             pix = load_pixmap(element.content, assets_root) or QPixmap(
                 max(1, int(element.w)), max(1, int(element.h))
@@ -134,9 +154,11 @@ class ElementItemMixin:
 
 
 class TextElementItem(QGraphicsTextItem, ElementItemMixin):
-    def __init__(self, element: Element, parent=None):
+    def __init__(self, element: Element, parent=None, *, show_placeholder: bool = True):
         super().__init__(parent)
         self.element_id = element.id
+        # 缩略图/离屏预览传 False，避免「在此输入」出现在小图里
+        self._show_placeholder = bool(show_placeholder)
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable, True)
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, True)
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemSendsGeometryChanges, True)
@@ -158,7 +180,12 @@ class TextElementItem(QGraphicsTextItem, ElementItemMixin):
             color.setAlphaF(max(0.0, min(1.0, float(getattr(style, "opacity", 1.0)))))
         self.setDefaultTextColor(color)
         apply_text_tab_stops(self, getattr(style, "tab_stop", 192))
-        apply_text_content(self, element.content, style)
+        apply_text_content(
+            self,
+            element.content,
+            style,
+            keep_placeholder=self._show_placeholder,
+        )
         align = {
             "left": Qt.AlignmentFlag.AlignLeft,
             "center": Qt.AlignmentFlag.AlignHCenter,
@@ -211,18 +238,19 @@ class TextElementItem(QGraphicsTextItem, ElementItemMixin):
         self.setTextCursor(cursor)
 
     def mouseDoubleClickEvent(self, event):
-        scene = self.scene()
-        if scene is not None:
-            for view in scene.views():
-                if hasattr(view, "edit_started"):
-                    view.edit_started.emit()
-                if hasattr(view, "_place_resize_handles"):
-                    view._place_resize_handles()
-                break
         self.setTextInteractionFlags(Qt.TextInteractionFlag.TextEditorInteraction)
         self.setFocus(Qt.FocusReason.MouseFocusReason)
         super().mouseDoubleClickEvent(event)
         self._place_cursor_for_edit()
+        # 焦点和光标就绪后再发 edit_started，工具条才能绑定到当前文字项
+        scene = self.scene()
+        if scene is not None:
+            for view in scene.views():
+                if hasattr(view, "_place_resize_handles"):
+                    view._place_resize_handles()
+                if hasattr(view, "edit_started"):
+                    view.edit_started.emit()
+                break
 
     def keyPressEvent(self, event):
         if (
@@ -247,6 +275,30 @@ class TextElementItem(QGraphicsTextItem, ElementItemMixin):
         super().inputMethodEvent(event)
 
     def focusOutEvent(self, event):
+        # 浮动工具条还在（含字体下拉弹出）时，文字项失焦不能清选区、
+        # 不能 emit edit_finished——否则工具条被 detach、字体改不上。
+        scene = self.scene()
+        view = next(iter(scene.views()), None) if scene is not None else None
+        if getattr(view, "_suppress_text_deselect", False) or getattr(
+            view, "_rich_toolbar_active", False
+        ):
+            # super 可能清掉选区；工具条操作期间要把选区抢回来
+            cur = self.textCursor()
+            a, b = cur.selectionStart(), cur.selectionEnd()
+            super().focusOutEvent(event)
+            if b > a:
+                cur = self.textCursor()
+                cur.setPosition(a)
+                cur.setPosition(b, cur.MoveMode.KeepAnchor)
+                self.setTextCursor(cur)
+            return
+        # 退出文字编辑时清掉字符选区，否则蓝底高亮一直挂着像"没解开"
+        try:
+            cursor = self.textCursor()
+            cursor.clearSelection()
+            self.setTextCursor(cursor)
+        except Exception:
+            pass
         self.setTextInteractionFlags(Qt.TextInteractionFlag.NoTextInteraction)
         super().focusOutEvent(event)
         scene = self.scene()
@@ -377,6 +429,9 @@ class SlideCanvas(QGraphicsView):
     edit_finished = pyqtSignal()
     edit_started = pyqtSignal()
     history_checkpoint = pyqtSignal()
+    # 右键就地操作请求：action ∈ copy/paste/delete/front/back/up/down/center_h/center_v
+    context_action = pyqtSignal(str)
+    format_requested = pyqtSignal()  # 选中文本后请求就近改格式
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -389,6 +444,13 @@ class SlideCanvas(QGraphicsView):
         self.setDragMode(QGraphicsView.DragMode.RubberBandDrag)
         self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorViewCenter)
         self.setResizeAnchor(QGraphicsView.ViewportAnchor.AnchorViewCenter)
+        # 右键就地菜单
+        self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.customContextMenuRequested.connect(self._show_context_menu)
+        # 拖动磁吸参考线
+        self._snap_lines: list[QGraphicsLineItem] = []
+        self._snap_threshold = 8.0  # 逻辑像素
+        self._snap_active = False
         self._drag_history_armed = False
         self._stage_matte = QColor("#12161E")
         self.setBackgroundBrush(QBrush(self._stage_matte))
@@ -446,6 +508,25 @@ class SlideCanvas(QGraphicsView):
         return isinstance(focus, TextElementItem) and (
             focus.textInteractionFlags() != Qt.TextInteractionFlag.NoTextInteraction
         )
+
+    def _exit_text_edit(self):
+        """点空白处时退出文字编辑：清字符选区、关编辑标志、移交焦点。"""
+        item = self._scene.focusItem() if self._scene else None
+        if not isinstance(item, TextElementItem):
+            return
+        if item.textInteractionFlags() == Qt.TextInteractionFlag.NoTextInteraction:
+            return
+        try:
+            cursor = item.textCursor()
+            cursor.clearSelection()
+            item.setTextCursor(cursor)
+        except Exception:
+            pass
+        item.setTextInteractionFlags(Qt.TextInteractionFlag.NoTextInteraction)
+        item.clearFocus()
+        self.setFocus(Qt.FocusReason.MouseFocusReason)
+        self.commit_geometry()
+        self.edit_finished.emit()
 
     def _selected_item_box(self) -> tuple[float, float, float, float] | None:
         el = self.selected_element()
@@ -751,6 +832,48 @@ class SlideCanvas(QGraphicsView):
         element = self._element_from_item(item)
         self.selection_changed.emit(element)
 
+    def _show_context_menu(self, view_pos):
+        """右键就地菜单：有选中元素时给常用操作，空白处给粘贴。"""
+        scene_pos = self.mapToScene(view_pos)
+        hit = self._top_element_item_at(view_pos)
+        if hit is not None and not hit.isSelected():
+            self._scene.clearSelection()
+            hit.setSelected(True)
+        has_sel = bool(self._scene.selectedItems())
+        from ui.themes import BorderlessMenu
+
+        theme = "dark"
+        try:
+            host = self.window()
+            if host is not None and hasattr(host, "_parent_theme"):
+                theme = host._parent_theme()
+            elif host is not None and hasattr(host, "theme"):
+                theme = str(getattr(host, "theme") or "dark")
+        except Exception:
+            pass
+        menu = BorderlessMenu(self, theme=theme, min_width=180)
+        acts: list[tuple[str, str]] = []
+        if has_sel:
+            acts += [
+                ("copy", "复制"),
+                ("delete", "删除"),
+                ("front", "置于顶层"),
+                ("back", "置于底层"),
+                ("up", "上移一层"),
+                ("down", "下移一层"),
+                ("center_h", "水平居中于画布"),
+                ("center_v", "垂直居中于画布"),
+            ]
+        else:
+            acts += [("paste", "粘贴")]
+        for action, label in acts:
+            menu.add_item(
+                label,
+                lambda a=action: self.context_action.emit(a),
+            )
+        if acts:
+            menu.popup_at(self.mapToGlobal(view_pos))
+
     def _element_from_item(self, item: QGraphicsItem) -> Element | None:
         if self._slide is None:
             return None
@@ -880,8 +1003,32 @@ class SlideCanvas(QGraphicsView):
             if isinstance(item, TextElementItem):
                 plain = item.toPlainText()
                 stored_plain = plain_from_content(el.content)
-                # 富文本未改可见字时保留 bp-runs；改过则降级为纯文本
-                if plain != stored_plain:
+                runs: list[dict] = []
+                try:
+                    runs = document_to_rich_runs(item.document())
+                except Exception:
+                    runs = []
+                # 仅改颜色/粗体时 plain 不变，也必须把 QTextDocument 格式写回，
+                # 否则一点空白或刷新就恢复旧色。
+                if runs and (
+                    is_rich_runs(el.content)
+                    or content_is_multistyle(el.content)
+                    or _runs_need_rich_storage(runs)
+                    or plain != stored_plain
+                ):
+                    if (
+                        _runs_need_rich_storage(runs)
+                        or is_rich_runs(el.content)
+                        or content_is_multistyle(el.content)
+                    ):
+                        encoded = encode_rich_runs_ex(runs)
+                        if encoded != el.content:
+                            el.content = encoded
+                            changed = True
+                    elif plain != stored_plain:
+                        el.content = plain
+                        changed = True
+                elif plain != stored_plain:
                     el.content = plain
                     changed = True
                 tw = item.textWidth()
@@ -991,8 +1138,18 @@ class SlideCanvas(QGraphicsView):
             shift = bool(mods & Qt.KeyboardModifier.ShiftModifier)
             hit = self._top_element_item_at(event.position().toPoint())
 
+            # 点到别的元素时退出当前文字编辑（否则工具条卡住不消失）
+            focus_item = self._scene.focusItem()
+            if (
+                isinstance(focus_item, TextElementItem)
+                and hit is not focus_item
+                and getattr(self, "_rich_toolbar_active", False)
+            ):
+                self._exit_text_edit()
+
             # 空白处框选：Ctrl 保留原选中再并上框内
             if hit is None:
+                self._exit_text_edit()
                 if ctrl:
                     self._rubber_keep_ids = {
                         getattr(it, "element_id", "")
@@ -1035,6 +1192,86 @@ class SlideCanvas(QGraphicsView):
             self._drag_history_armed = True
         super().mousePressEvent(event)
 
+    def _item_scene_box(self, item: QGraphicsItem) -> tuple[float, float, float, float]:
+        """图形项在场景中的 (x, y, w, h)。"""
+        x, y = float(item.pos().x()), float(item.pos().y())
+        if isinstance(item, TextElementItem):
+            w = float(item.textWidth()) if item.textWidth() > 0 else float(item.boundingRect().width())
+            h = float(item.boundingRect().height())
+        elif isinstance(item, ShapeElementItem):
+            r = item.rect()
+            w, h = float(r.width()), float(r.height())
+        elif isinstance(item, ImageElementItem):
+            pm = item.pixmap()
+            w = float(pm.width()) if pm is not None else 0.0
+            h = float(pm.height()) if pm is not None else 0.0
+        else:
+            r = item.boundingRect()
+            w, h = float(r.width()), float(r.height())
+        return x, y, max(1.0, w), max(1.0, h)
+
+    def _clear_snap_lines(self):
+        for line in self._snap_lines:
+            try:
+                if line.scene() is self._scene:
+                    self._scene.removeItem(line)
+            except RuntimeError:
+                pass
+        self._snap_lines.clear()
+
+    def _add_snap_line(self, x1, y1, x2, y2):
+        line = QGraphicsLineItem(float(x1), float(y1), float(x2), float(y2))
+        line.setPen(QPen(QColor("#4FC3F7"), 1.5))
+        line.setZValue(100001)
+        self._scene.addItem(line)
+        self._snap_lines.append(line)
+
+    def _apply_snap(self):
+        """拖动单个元素时，吸附到画布中心或其他元素边缘/中心，并显示参考线。"""
+        self._clear_snap_lines()
+        if self._draw_kind or self._format_paint or self._editing_text():
+            return
+        selected = [
+            it for it in self._scene.selectedItems()
+            if getattr(it, "element_id", None)
+        ]
+        if len(selected) != 1:
+            return
+        item = selected[0]
+        x, y, w, h = self._item_scene_box(item)
+        th = self._snap_threshold
+
+        xs = [self._logical_w / 2.0]
+        ys = [self._logical_h / 2.0]
+        for oid, oitem in self._items.items():
+            if oitem is item:
+                continue
+            ox, oy, ow, oh = self._item_scene_box(oitem)
+            xs.extend([ox, ox + ow / 2.0, ox + ow])
+            ys.extend([oy, oy + oh / 2.0, oy + oh])
+
+        best_dx = best_line_x = None
+        for cur in (x, x + w / 2.0, x + w):
+            for target in xs:
+                d = target - cur
+                if abs(d) <= th and (best_dx is None or abs(d) < abs(best_dx)):
+                    best_dx, best_line_x = d, target
+        best_dy = best_line_y = None
+        for cur in (y, y + h / 2.0, y + h):
+            for target in ys:
+                d = target - cur
+                if abs(d) <= th and (best_dy is None or abs(d) < abs(best_dy)):
+                    best_dy, best_line_y = d, target
+
+        if best_dx is None and best_dy is None:
+            return
+        if best_dx is not None:
+            item.setPos(item.pos().x() + best_dx, item.pos().y())
+            self._add_snap_line(best_line_x, 0, best_line_x, self._logical_h)
+        if best_dy is not None:
+            item.setPos(item.pos().x(), item.pos().y() + best_dy)
+            self._add_snap_line(0, best_line_y, self._logical_w, best_line_y)
+
     def mouseMoveEvent(self, event):
         if self._format_paint:
             event.accept()
@@ -1046,6 +1283,8 @@ class SlideCanvas(QGraphicsView):
             event.accept()
             return
         super().mouseMoveEvent(event)
+        if event.buttons() & Qt.MouseButton.LeftButton:
+            self._apply_snap()
         if self._handles and any(h.isVisible() for h in self._handles):
             self._place_resize_handles()
 
@@ -1079,6 +1318,7 @@ class SlideCanvas(QGraphicsView):
             event.accept()
             return
         super().mouseReleaseEvent(event)
+        self._clear_snap_lines()
         # Ctrl+框选：把框选前保留的选中并回来
         keep = self._rubber_keep_ids
         self._rubber_keep_ids = None
