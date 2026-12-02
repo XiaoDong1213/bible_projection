@@ -29,6 +29,8 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from ui.sermon.editor.rich_toolbar import RichFormatToolbar
+
 from core.sermon.model import (
     Background,
     Element,
@@ -94,6 +96,7 @@ class SermonEditorWindow(QWidget):
         self._restoring = False
         self._syncing_from_ctrl = False
         self._hold_live_output = False
+        self._preview_enabled = False  # 编辑态是否并排显示观众预览
         self._wheel_guard_ms = 0
         self._thumb_queue: list[int] = []
         self._last_text_style = ElementStyle()
@@ -134,12 +137,65 @@ class SermonEditorWindow(QWidget):
             self.canvas.set_stage_matte(matte)
         if hasattr(self, "present_stage") and hasattr(self.present_stage, "set_stage_matte"):
             self.present_stage.set_stage_matte(matte)
+        if hasattr(self, "rich_toolbar") and hasattr(self.rich_toolbar, "apply_theme"):
+            self.rich_toolbar.apply_theme(theme or "dark")
 
     def eventFilter(self, obj, event):
         if obj is getattr(self, "btn_format", None) and event.type() == QEvent.Type.MouseButtonDblClick:
             self._start_format_paint(sticky=True)
             return True
+        # 工具条开着时，点它和文字项以外的地方就退出文字编辑，
+        # 避免工具条卡在画布上不消失
+        canvas = getattr(self, "canvas", None)
+        toolbar = getattr(self, "rich_toolbar", None)
+        # 颜色对话框打开期间绝不退出编辑，否则选区/绑定被拆掉，上色空跑
+        if toolbar is not None and getattr(toolbar, "dialog_open", False):
+            return super().eventFilter(obj, event)
+        if (
+            canvas is not None
+            and getattr(canvas, "_rich_toolbar_active", False)
+            and event.type() == QEvent.Type.MouseButtonPress
+            and isinstance(obj, QWidget)  # app 级 filter 也会收到 QWindow
+        ):
+            in_toolbar = toolbar is not None and (
+                obj is toolbar or toolbar.isAncestorOf(obj)
+            )
+            in_text = obj is canvas or canvas.isAncestorOf(obj)
+            if not in_toolbar and not in_text and not self._click_in_toolbar_popup(obj):
+                self._exit_text_edit_global()
         return super().eventFilter(obj, event)
+
+    def _click_in_toolbar_popup(self, obj) -> bool:
+        """点击是否落在字体下拉的弹出窗口里（自绘浮层是独立 top-level）。"""
+        if not isinstance(obj, QWidget):
+            return False
+        try:
+            combo = self.rich_toolbar.font_combo
+            popup = getattr(combo, "_borderless_popup", None)
+            if popup is not None and popup.isVisible():
+                w = obj
+                while w is not None:
+                    if w is popup:
+                        return True
+                    w = w.parentWidget()
+            # 兼容旧原生 view
+            view = combo.view()
+            if view is not None and (obj is view or view.isAncestorOf(obj)):
+                return True
+        except Exception:
+            pass
+        return False
+
+    def _exit_text_edit_global(self):
+        """全局退出文字编辑：收起工具条、清选区、提交几何。"""
+        if not getattr(self.canvas, "_rich_toolbar_active", False):
+            return
+        self.canvas._rich_toolbar_active = False
+        self.rich_toolbar.detach()
+        try:
+            self.canvas._exit_text_edit()
+        except Exception:
+            pass
 
     def statusBar(self) -> QStatusBar:
         return self._status
@@ -208,20 +264,23 @@ class SermonEditorWindow(QWidget):
         sec_insert = QLabel("插入")
         sec_insert.setObjectName("sermonToolSection")
         toolbar.addWidget(sec_insert)
-        btn_text = QPushButton("文本")
+        btn_text = QPushButton("+ 文本")
         btn_text.setObjectName("sermonInsertTextBtn")
-        btn_text.setCheckable(True)
-        btn_text.setToolTip("点一下，再在画布上拖出文本框")
-        btn_text.clicked.connect(self._toggle_draw_text)
-        btn_image = QPushButton("图片")
+        btn_text.setToolTip("点一下直接在画布中间加一个文本框并进入编辑")
+        btn_text.clicked.connect(self._quick_insert_text)
+        btn_image = QPushButton("+ 图片")
         btn_image.setObjectName("sermonInsertImageBtn")
         btn_image.setToolTip("添加图片")
         btn_image.clicked.connect(self._add_image)
-        btn_shape = QPushButton("形状")
+        btn_shape = QPushButton("+ 形状")
         btn_shape.setObjectName("sermonInsertShapeBtn")
-        btn_shape.setCheckable(True)
-        btn_shape.setToolTip("点一下，再在画布上拖出形状")
-        btn_shape.clicked.connect(self._toggle_draw_shape)
+        btn_shape.setToolTip("点一下直接在画布中间加一个形状")
+        btn_shape.clicked.connect(self._quick_insert_shape)
+        btn_draw = QPushButton("手动画框")
+        btn_draw.setObjectName("sermonDrawModeBtn")
+        btn_draw.setCheckable(True)
+        btn_draw.setToolTip("想在指定位置画框时用这个：点一下再到画布上拖出范围")
+        btn_draw.clicked.connect(self._toggle_draw_mode)
         btn_format = QPushButton("格式刷")
         btn_format.setObjectName("sermonFormatPaintBtn")
         btn_format.setCheckable(True)
@@ -231,10 +290,12 @@ class SermonEditorWindow(QWidget):
         toolbar.addWidget(btn_text)
         toolbar.addWidget(btn_image)
         toolbar.addWidget(btn_shape)
+        toolbar.addWidget(btn_draw)
         toolbar.addWidget(btn_format)
         self.btn_text = btn_text
         self.btn_image = btn_image
         self.btn_shape = btn_shape
+        self.btn_draw = btn_draw
         self.btn_format = btn_format
         toolbar.addSeparator()
 
@@ -247,6 +308,13 @@ class SermonEditorWindow(QWidget):
         sec_present = QLabel("放映")
         sec_present.setObjectName("sermonToolSection")
         toolbar.addWidget(sec_present)
+        btn_preview = QPushButton("预览")
+        btn_preview.setObjectName("sermonPreviewBtn")
+        btn_preview.setCheckable(True)
+        btn_preview.setToolTip("编辑时并排显示观众看到的效果，改一处同步一处")
+        btn_preview.clicked.connect(self._toggle_preview)
+        toolbar.addWidget(btn_preview)
+        self.btn_preview = btn_preview
         self.play_btn = QPushButton("开始放映")
         self.play_btn.setObjectName("sermonPlayBtn")
         self.play_btn.setToolTip("在扩展屏放映当前讲篇  F5")
@@ -277,7 +345,9 @@ class SermonEditorWindow(QWidget):
             btn_text,
             btn_image,
             btn_shape,
+            btn_draw,
             btn_format,
+            btn_preview,
             btn_save,
             self.play_btn,
             self.edit_btn,
@@ -286,6 +356,9 @@ class SermonEditorWindow(QWidget):
         ):
             b.setCursor(Qt.CursorShape.PointingHandCursor)
             b.setFixedHeight(32)
+        # 插入类按钮不抢焦点，否则「+ 文本」后焦点停在按钮上，画布收不到打字
+        for b in (btn_text, btn_image, btn_shape):
+            b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
 
         body = QWidget()
         root = QHBoxLayout(body)
@@ -294,6 +367,7 @@ class SermonEditorWindow(QWidget):
 
         self.slide_list = SlideListWidget()
         self.slide_list.slide_selected.connect(self._on_slide_selected)
+        self.slide_list.scrolled.connect(self._on_slide_list_scrolled)
         self.slide_list.add_requested.connect(self._add_slide)
         self.slide_list.delete_requested.connect(self._delete_slide)
         self.slide_list.duplicate_requested.connect(self._duplicate_slide)
@@ -314,6 +388,20 @@ class SermonEditorWindow(QWidget):
         self.canvas_split.setObjectName("sermonCanvasSplit")
         self.canvas_split.setChildrenCollapsible(True)
         self.canvas = SlideCanvas()
+        from PyQt6.QtWidgets import QApplication
+        app = QApplication.instance()
+        if app is not None:
+            app.installEventFilter(self)
+        self.rich_toolbar = RichFormatToolbar(self)
+        self.rich_toolbar.apply_theme(self._parent_theme())
+        self.rich_toolbar.hide()
+        self.rich_toolbar.format_changed.connect(self._on_rich_format_changed)
+        self.rich_toolbar.dialog_started.connect(
+            lambda: setattr(self.canvas, "_suppress_text_deselect", True)
+        )
+        self.rich_toolbar.dialog_finished.connect(
+            lambda: setattr(self.canvas, "_suppress_text_deselect", False)
+        )
         self.canvas.selection_changed.connect(self._on_canvas_selection)
         self.canvas.slide_modified.connect(self._on_slide_modified)
         self.canvas.rect_drawn.connect(self._on_rect_drawn)
@@ -322,6 +410,7 @@ class SermonEditorWindow(QWidget):
         self.canvas.edit_finished.connect(self._on_canvas_edit_finished)
         self.canvas.edit_started.connect(self._on_canvas_edit_started)
         self.canvas.history_checkpoint.connect(lambda: self._push_history())
+        self.canvas.context_action.connect(self._on_context_action)
         self.canvas_split.addWidget(self.canvas)
 
         self.present_stage = SlideStage()
@@ -380,88 +469,109 @@ class SermonEditorWindow(QWidget):
         self._status.showMessage("就绪")
 
     def _build_menus(self):
-        file_menu = self._menu_bar.addMenu("文件(&F)")
-        act_new = QAction("新建", self)
-        act_new.setShortcut(QKeySequence.StandardKey.New)
-        act_new.triggered.connect(self.new_document)
-        act_open = QAction("打开…", self)
-        act_open.setShortcut(QKeySequence.StandardKey.Open)
-        act_open.triggered.connect(self.open_document)
-        act_save = QAction("保存", self)
-        act_save.setShortcut(QKeySequence.StandardKey.Save)
-        act_save.triggered.connect(self.save)
-        act_save_as = QAction("另存为…", self)
-        act_save_as.setShortcut(QKeySequence.StandardKey.SaveAs)
-        act_save_as.triggered.connect(self.save_as)
-        act_rename = QAction("重命名讲篇…", self)
-        act_rename.triggered.connect(self._rename)
-        act_close = QAction("返回经文", self)
-        act_close.setShortcut(QKeySequence("Ctrl+W"))
-        act_close.triggered.connect(self.request_close)
-        for a in (act_new, act_open, act_save, act_save_as, act_rename, act_close):
-            file_menu.addAction(a)
-        file_menu.addSeparator()
-        act_tpl_save = QAction("另存为模板…", self)
-        act_tpl_save.triggered.connect(self.save_as_template)
-        act_tpl_new = QAction("从模板新建…", self)
-        act_tpl_new.triggered.connect(self.new_from_template)
-        act_tpl_manage = QAction("管理模板…", self)
-        act_tpl_manage.triggered.connect(self.manage_templates)
-        for a in (act_tpl_save, act_tpl_new, act_tpl_manage):
-            file_menu.addAction(a)
-        file_menu.addSeparator()
-        act_pptx_in = QAction("导入 PPTX…", self)
-        act_pptx_in.triggered.connect(self.import_pptx)
-        act_pptx_out = QAction("导出 PPTX…", self)
-        act_pptx_out.triggered.connect(self.export_pptx)
-        file_menu.addAction(act_pptx_in)
-        file_menu.addAction(act_pptx_out)
+        """菜单栏用自绘无框浮层（经文侧同款），不用 QMenu——Qt6 Popup 必带黑框。"""
+        from ui.themes import BorderlessMenu, estimate_menu_width, shortcut_text
 
-        edit_menu = self._menu_bar.addMenu("编辑(&E)")
-        act_undo = QAction("撤销", self)
-        act_undo.setShortcut(QKeySequence.StandardKey.Undo)
-        act_undo.triggered.connect(self._undo)
-        act_redo = QAction("重做", self)
-        act_redo.setShortcut(QKeySequence.StandardKey.Redo)
-        act_redo.triggered.connect(self._redo)
-        act_cut = QAction("剪切", self)
-        act_cut.setShortcut(QKeySequence.StandardKey.Cut)
-        act_cut.triggered.connect(self._cut_selected)
-        act_copy = QAction("复制", self)
-        act_copy.setShortcut(QKeySequence.StandardKey.Copy)
-        act_copy.triggered.connect(self._copy_selected)
-        act_paste = QAction("粘贴", self)
-        act_paste.setShortcut(QKeySequence.StandardKey.Paste)
-        act_paste.triggered.connect(self._paste_clipboard)
-        act_del = QAction("删除选中元素", self)
-        act_del.setShortcut(QKeySequence.StandardKey.Delete)
-        act_del.triggered.connect(self._delete_selected)
-        act_select_all = QAction("全选", self)
-        act_select_all.setShortcut(QKeySequence.StandardKey.SelectAll)
-        act_select_all.triggered.connect(self._select_all)
-        act_select_slides = QAction("全选幻灯片", self)
-        act_select_slides.setShortcut(QKeySequence("Ctrl+Shift+A"))
-        act_select_slides.triggered.connect(self._select_all_slides)
-        for a in (act_undo, act_redo):
-            edit_menu.addAction(a)
-        edit_menu.addSeparator()
-        for a in (act_cut, act_copy, act_paste, act_del, act_select_all, act_select_slides):
-            edit_menu.addAction(a)
+        self._menu_bar.clear()
+        self._borderless_menu = None
 
-        present_menu = self._menu_bar.addMenu("放映(&P)")
-        act_play = QAction("开始放映", self)
-        act_play.setShortcut(QKeySequence(Qt.Key.Key_F5))
-        act_play.triggered.connect(self.start_presentation)
-        act_scripture = QAction("切到经文", self)
-        act_scripture.triggered.connect(self._switch_to_scripture)
-        act_stop = QAction("结束放映", self)
-        act_stop.triggered.connect(self.stop_presentation)
-        act_next = QAction("下一页", self)
-        act_next.triggered.connect(self._present_next)
-        act_prev = QAction("上一页", self)
-        act_prev.triggered.connect(self._present_prev)
-        for a in (act_play, act_scripture, act_stop, act_next, act_prev):
-            present_menu.addAction(a)
+        def _act(text, slot, shortcut=None) -> QAction:
+            a = QAction(text, self)
+            if shortcut is not None:
+                a.setShortcut(shortcut)
+            a.triggered.connect(slot)
+            self.addAction(a)  # 快捷键仍生效
+            return a
+
+        act_new = _act("新建", self.new_document, QKeySequence.StandardKey.New)
+        act_open = _act("打开…", self.open_document, QKeySequence.StandardKey.Open)
+        act_save = _act("保存", self.save, QKeySequence.StandardKey.Save)
+        act_save_as = _act("另存为…", self.save_as, QKeySequence.StandardKey.SaveAs)
+        act_rename = _act("重命名讲篇…", self._rename)
+        act_close = _act("返回经文", self.request_close, QKeySequence("Ctrl+W"))
+        act_tpl_save = _act("另存为模板…", self.save_as_template)
+        act_tpl_new = _act("从模板新建…", self.new_from_template)
+        act_tpl_manage = _act("管理模板…", self.manage_templates)
+        act_pptx_in = _act("导入 PPTX…", self.import_pptx)
+        act_pptx_out = _act("导出 PPTX…", self.export_pptx)
+
+        act_undo = _act("撤销", self._undo, QKeySequence.StandardKey.Undo)
+        act_redo = _act("重做", self._redo, QKeySequence.StandardKey.Redo)
+        act_cut = _act("剪切", self._cut_selected, QKeySequence.StandardKey.Cut)
+        act_copy = _act("复制", self._copy_selected, QKeySequence.StandardKey.Copy)
+        act_paste = _act("粘贴", self._paste_clipboard, QKeySequence.StandardKey.Paste)
+        act_del = _act("删除选中元素", self._delete_selected, QKeySequence.StandardKey.Delete)
+        act_select_all = _act("全选", self._select_all, QKeySequence.StandardKey.SelectAll)
+        act_select_slides = _act(
+            "全选幻灯片", self._select_all_slides, QKeySequence("Ctrl+Shift+A")
+        )
+
+        act_play = _act("开始放映", self.start_presentation, QKeySequence(Qt.Key.Key_F5))
+        act_scripture = _act("切到经文", self._switch_to_scripture)
+        act_stop = _act("结束放映", self.stop_presentation)
+        act_next = _act("下一页", self._present_next)
+        act_prev = _act("上一页", self._present_prev)
+
+        menus = {
+            "文件(&F)": [
+                act_new,
+                act_open,
+                act_save,
+                act_save_as,
+                act_rename,
+                act_close,
+                None,
+                act_tpl_save,
+                act_tpl_new,
+                act_tpl_manage,
+                None,
+                act_pptx_in,
+                act_pptx_out,
+            ],
+            "编辑(&E)": [
+                act_undo,
+                act_redo,
+                None,
+                act_cut,
+                act_copy,
+                act_paste,
+                act_del,
+                act_select_all,
+                act_select_slides,
+            ],
+            "放映(&P)": [act_play, act_scripture, act_stop, act_next, act_prev],
+        }
+
+        def _popup(bar_action: QAction, entries: list):
+            old = getattr(self, "_borderless_menu", None)
+            if old is not None:
+                old.close()
+                old.deleteLater()
+            texts = [
+                a.text() for a in entries if isinstance(a, QAction)
+            ]
+            scs = [
+                shortcut_text(a) for a in entries if isinstance(a, QAction)
+            ]
+            menu = BorderlessMenu(
+                self,
+                theme=self._parent_theme(),
+                min_width=estimate_menu_width(texts, scs),
+            )
+            for entry in entries:
+                if entry is None:
+                    menu.add_separator()
+                else:
+                    menu.add_action(entry)
+            self._borderless_menu = menu
+            rect = self._menu_bar.actionGeometry(bar_action)
+            menu.popup_at(self._menu_bar.mapToGlobal(rect.bottomLeft()))
+
+        for title, entries in menus.items():
+            bar_act = self._menu_bar.addAction(title)
+            bar_act.triggered.connect(
+                lambda _=False, a=bar_act, e=entries: _popup(a, e)
+            )
 
     def _build_present_shortcuts(self):
         """放映专用快捷键：仅在放映中启用。空格/↓ 下一页，↑ 上一页。"""
@@ -668,11 +778,47 @@ class SermonEditorWindow(QWidget):
         self._restore_snapshot(snap)
         self.statusBar().showMessage("已重做", 2000)
 
-    def _on_canvas_edit_started(self):
+    def _on_canvas_edit_started(self, *, checkpoint: bool = True):
         if self._syncing_from_ctrl or self._restoring:
             return
         self._hold_live_output = True
-        self._push_history()
+        # 「+ 文本」/拖画文本已在插入前 checkpoint，这里再推会变成连按两下撤销
+        if checkpoint:
+            self._push_history()
+        # 浮动格式工具条：绑定到正在编辑的文字项
+        focus = self.canvas.scene().focusItem() if self.canvas.scene() else None
+        if focus is None or not hasattr(focus, "textCursor"):
+            # 兜底：从选中项里找文字项
+            for item in self.canvas.scene().selectedItems() if self.canvas.scene() else []:
+                if hasattr(item, "textCursor"):
+                    focus = item
+                    break
+        if focus is not None and hasattr(focus, "textCursor"):
+            self.canvas._rich_toolbar_active = True
+            self.rich_toolbar.attach(focus)
+            self._position_rich_toolbar(focus)
+
+    def _position_rich_toolbar(self, text_item):
+        try:
+            # 文本项场景坐标 → 画布视口坐标 → 编辑器(window)坐标
+            view_pos = self.canvas.mapFromScene(text_item.sceneBoundingRect().topLeft())
+            in_window = self.canvas.mapTo(self, view_pos)
+            x = max(0, min(int(in_window.x()), self.width() - self.rich_toolbar.width()))
+            y = int(in_window.y()) - self.rich_toolbar.height() - 8
+            if y < 0:
+                y = int(in_window.y()) + 8  # 上方放不下就放下面
+            self.rich_toolbar.move(x, max(0, y))
+            self.rich_toolbar.raise_()
+        except Exception:
+            pass
+
+    def _on_rich_format_changed(self):
+        # 浮动条改颜色/字体后立刻落盘；缩略图/热更新稍后再做，
+        # 避免同步重渲把刚 merge 的字符色冲掉。
+        self.canvas.commit_geometry()
+        self._set_dirty(True)
+        QTimer.singleShot(0, self._refresh_thumbnail)
+        QTimer.singleShot(0, self._push_hot_update)
 
     def _copy_selected(self):
         if self._focus_is_text_field():
@@ -813,7 +959,8 @@ class SermonEditorWindow(QWidget):
             return
         self._presenting = True
         self._hold_editor_canvas = False
-        self._thumb_timer.stop()
+        # 放映期间继续补齐缩略图（原来直接 stop 导致后面的页永远占位）
+        QTimer.singleShot(0, self._refresh_all_thumbnails)
         self._set_present_shortcuts_enabled(True)
         self.play_btn.setEnabled(False)
         self.edit_btn.setEnabled(True)
@@ -886,6 +1033,8 @@ class SermonEditorWindow(QWidget):
         self.statusBar().showMessage("放映已结束", 3000)
         if self.doc.slides:
             self._show_slide(self._slide_index)
+        # 放映期间缩略图队列被停掉，退出后补齐未渲染的页
+        QTimer.singleShot(0, self._refresh_all_thumbnails)
         if getattr(self, "_suppress_reshow", False):
             return
         if not reshow:
@@ -939,6 +1088,23 @@ class SermonEditorWindow(QWidget):
         _set(1, 0)
         QTimer.singleShot(0, lambda: _set(1, 0))
 
+    def _toggle_preview(self, checked: bool = False):
+        """编辑态并排预览开关：左画布编辑、右观众效果同步。"""
+        if self._presenting:
+            # 放映态沿用原有逻辑，这里只同步按钮状态
+            self.btn_preview.blockSignals(True)
+            self.btn_preview.setChecked(True)
+            self.btn_preview.blockSignals(False)
+            return
+        self._preview_enabled = bool(checked)
+        if self._preview_enabled:
+            self._apply_stage_layout("split")
+            self.canvas_caption.setText("编辑画布 · 右侧同步显示观众效果")
+            self._refresh_present_preview()
+        else:
+            self._apply_stage_layout("edit")
+            self._refresh_canvas_caption()
+
     def _open_editor_canvas(self, caption: str | None = None):
         """放映中也切到可编辑画布，并保留右侧观众预览。"""
         self._hold_editor_canvas = True
@@ -957,7 +1123,7 @@ class SermonEditorWindow(QWidget):
                     try:
                         self._show_slide(idx, sync_output=False)
                         self.slide_list.list.blockSignals(True)
-                        self.slide_list.list.setCurrentRow(idx)
+                        self.slide_list.set_current(idx)
                         self.slide_list.list.blockSignals(False)
                     finally:
                         self._syncing_from_ctrl = False
@@ -1101,7 +1267,7 @@ class SermonEditorWindow(QWidget):
         if not self._hold_editor_canvas:
             self._slide_index = index
             self.slide_list.list.blockSignals(True)
-            self.slide_list.list.setCurrentRow(index)
+            self.slide_list.set_current(index)
             self.slide_list.list.blockSignals(False)
             self.anim_panel.set_slide(slide)
         self._update_present_status(doc, index, anim_cursor)
@@ -1201,7 +1367,7 @@ class SermonEditorWindow(QWidget):
             try:
                 self.slide_list.list.blockSignals(True)
                 self._slide_index = max(0, min(idx, len(self.doc.slides) - 1))
-                self.slide_list.list.setCurrentRow(self._slide_index)
+                self.slide_list.set_current(self._slide_index)
                 if self.isVisible() and 0 <= self._slide_index < len(self.doc.slides):
                     slide = self.doc.slides[self._slide_index]
                     self.anim_panel.set_slide(slide)
@@ -1272,7 +1438,7 @@ class SermonEditorWindow(QWidget):
             return
         self._show_slide(nxt)
         self.slide_list.list.blockSignals(True)
-        self.slide_list.list.setCurrentRow(nxt)
+        self.slide_list.set_current(nxt)
         self.slide_list.list.blockSignals(False)
 
     def _defer_live_output(self) -> bool:
@@ -1294,13 +1460,19 @@ class SermonEditorWindow(QWidget):
     def _on_canvas_edit_finished(self):
         if self._syncing_from_ctrl or self._restoring:
             return
+        if getattr(self.rich_toolbar, "dialog_open", False):
+            return  # 弹颜色对话框导致的失焦，不收起工具条
+        self.canvas._rich_toolbar_active = False
+        self.rich_toolbar.detach()
         self._confirm_live_output()
 
     def _refresh_present_preview(
         self, *, index: int | None = None, anim_cursor: int | None = None
     ):
         """立刻刷新主屏右侧观众预览（不改编辑画布）。"""
-        if not self._presenting or not self.present_stage.isVisible():
+        if not self.present_stage.isVisible():
+            return
+        if not self._presenting and not self._preview_enabled:
             return
         if not self.doc.slides:
             return
@@ -1313,24 +1485,34 @@ class SermonEditorWindow(QWidget):
                 cursor = int(main.sermon_controller.anim_cursor)
         root = self.store.sermon_dir(self.doc.id)
         self.present_stage.set_assets_root(root)
-        self.present_stage.hot_refresh(
-            self.doc, self.doc.slides[idx], anim_cursor=cursor
-        )
+        if not self._presenting:
+            # 编辑态并排预览：静态整页刷新，不走 hot_refresh 的延迟合并
+            # （快速翻页时合并会丢请求，导致预览停在旧页、和画布不同步）
+            self.present_stage.abort_playback()
+            self.present_stage.show_slide(
+                self.doc, self.doc.slides[idx], prepare_anims=False
+            )
+        else:
+            self.present_stage.hot_refresh(
+                self.doc, self.doc.slides[idx], anim_cursor=cursor
+            )
 
     def _push_hot_update(self):
-        if not self._presenting or self._syncing_from_ctrl:
+        if self._syncing_from_ctrl:
             return
         if self._defer_live_output():
             return
-        main = self._main_window()
-        if main is None:
-            return
-        self.canvas.commit_geometry()
-        main.sermon_presentation_hot_update(
-            self.doc,
-            self._slide_index,
-            self.store.sermon_dir(self.doc.id),
-        )
+        if self._presenting:
+            main = self._main_window()
+            if main is None:
+                return
+            self.canvas.commit_geometry()
+            main.sermon_presentation_hot_update(
+                self.doc,
+                self._slide_index,
+                self.store.sermon_dir(self.doc.id),
+            )
+        # 编辑态开了并排预览时，也把右侧预览同步刷新
         self._refresh_present_preview()
 
     # —— 文档生命周期 ——
@@ -1768,6 +1950,7 @@ class SermonEditorWindow(QWidget):
         QTimer.singleShot(0, self._refresh_thumbnail)
         if self._presenting:
             self._hold_live_output = False
+        if self._presenting or self._preview_enabled:
             self._refresh_present_preview()
         if sync_output and self._presenting and not self._syncing_from_ctrl:
             main = self._main_window()
@@ -1860,22 +2043,24 @@ class SermonEditorWindow(QWidget):
         self._push_hot_update()
 
     def _refresh_thumbnail(self):
-        pix = self.canvas.render_thumbnail(168 * 2)
-        self.slide_list.update_thumbnail(self._slide_index, pix)
+        if self.doc is None or not self.doc.slides:
+            return
+        i = max(0, min(self._slide_index, len(self.doc.slides) - 1))
+        # 统一离屏渲染：放映时 canvas 内容可能与 _slide_index 不同步，
+        # 用 canvas 渲染当前页会把缩略图画成黑屏/错页（用户看到的占位）
+        pix = self.canvas.render_slide_thumbnail(self.doc, self.doc.slides[i], 168 * 2)
+        self.slide_list.update_thumbnail(i, pix)
 
     def _refresh_all_thumbnails(self):
         if self.doc is None or not self.doc.slides:
             self._thumb_queue = []
             self._thumb_timer.stop()
             return
-        if self._presenting:
-            self._refresh_thumbnail()
-            self._thumb_queue = []
-            self._thumb_timer.stop()
-            return
+        # 按需生成：只排当前页 + 可见页，其余滚动到时再补（避免页数多时卡顿）
         seen = set()
         ordered: list[int] = []
-        for i in self.slide_list.visible_indexes() + list(range(len(self.doc.slides))):
+        priority = [self._slide_index] + self.slide_list.visible_indexes()
+        for i in priority:
             if 0 <= i < len(self.doc.slides) and i not in seen:
                 seen.add(i)
                 ordered.append(i)
@@ -1883,77 +2068,135 @@ class SermonEditorWindow(QWidget):
         if not self._thumb_timer.isActive():
             self._thumb_timer.start()
 
+    def _on_slide_list_scrolled(self):
+        """滚动停止后，只补渲染进入视野但还没缩略图的页。"""
+        if self.doc is None or self._presenting:
+            return
+        missing = self.slide_list.missing_visible_indexes()
+        if not missing:
+            return
+        for i in missing:
+            if i not in self._thumb_queue:
+                self._thumb_queue.append(i)
+        if not self._thumb_timer.isActive():
+            self._thumb_timer.start()
+
+    def _queue_missing_thumbnails(self) -> bool:
+        """把所有还没渲染的页排进队列（分帧渲染，不一次性阻塞）。"""
+        if self.doc is None:
+            return False
+        missing = self.slide_list.missing_thumbnail_indexes()
+        added = False
+        for i in missing:
+            if i not in self._thumb_queue:
+                self._thumb_queue.append(i)
+                added = True
+        return added
+
     def _pump_thumbnails(self):
-        if self.doc is None or not self._thumb_queue:
+        """分帧渲染缩略图：队列空了自动补齐所有缺失页，渲完才停。"""
+        if self.doc is None:
             self._thumb_timer.stop()
             self._thumb_queue = []
             return
-        if self._presenting:
-            cur = self._slide_index
-            self._thumb_queue = [i for i in self._thumb_queue if i == cur]
-            if not self._thumb_queue:
-                self._thumb_timer.stop()
-                self._refresh_thumbnail()
-                return
+        if not self._thumb_queue and not self._queue_missing_thumbnails():
+            self._thumb_timer.stop()
+            return
+        if not self._thumb_queue:
+            return
         i = self._thumb_queue.pop(0)
         if 0 <= i < len(self.doc.slides):
-            if i == self._slide_index:
-                pix = self.canvas.render_thumbnail(168 * 2)
-            else:
-                pix = self.canvas.render_slide_thumbnail(
-                    self.doc, self.doc.slides[i], 168 * 2
-                )
+            # 离屏渲染：放映时 canvas 可能与当前页不同步，不能用 canvas 截当前页
+            pix = self.canvas.render_slide_thumbnail(
+                self.doc, self.doc.slides[i], 168 * 2
+            )
             self.slide_list.update_thumbnail(i, pix)
-        if not self._thumb_queue:
+        # 本帧队列空了再拉一轮缺失页；仍空才停，避免放映时后半本永远占位
+        if not self._thumb_queue and not self._queue_missing_thumbnails():
             self._thumb_timer.stop()
 
     # —— 元素 / 背景 ——
 
-    def _toggle_draw_text(self):
-        if not self.btn_text.isChecked():
-            if self.canvas.is_drawing():
-                self.canvas.cancel_draw()
-            self.statusBar().showMessage("已取消画文本框", 2000)
-            return
+    def _quick_insert_text(self):
+        """单击即在画布中央插入文本框并进入编辑，无需拖拽。"""
         if not self._require_present_edit():
-            self.btn_text.blockSignals(True)
-            self.btn_text.setChecked(False)
-            self.btn_text.blockSignals(False)
             return
+        if self.canvas.is_drawing():
+            self.canvas.cancel_draw()
         self._end_format_paint(None)
-        self.btn_shape.blockSignals(True)
-        self.btn_shape.setChecked(False)
-        self.btn_shape.blockSignals(False)
-        self.canvas.begin_draw("text")
-        self.statusBar().showMessage("拖出文本框，打完字后点空白或 Esc 确认", 4000)
+        cw, ch = self.doc.canvas_size()
+        self._push_history()
+        el = new_text_element(
+            "在此输入",
+            canvas_w=cw,
+            canvas_h=ch,
+            style=self._last_text_style,
+        )
+        w, h = 640.0, 120.0
+        el.x = (cw - w) / 2
+        el.y = (ch - h) / 2
+        el.w, el.h = w, h
+        self.canvas.add_element(el)
+        self._set_dirty(True)
+        eid = el.id
+        QTimer.singleShot(
+            0, lambda i=eid: self._begin_edit_text(i, checkpoint=False)
+        )
+        self.statusBar().showMessage("已插入文本框，直接打字；打完点空白确认", 4000)
 
-    def _toggle_draw_shape(self):
-        if not self.btn_shape.isChecked():
-            if self.canvas.is_drawing():
-                self.canvas.cancel_draw()
-            self.statusBar().showMessage("已取消画形状", 2000)
+    def _quick_insert_shape(self):
+        """单击即在画布中央插入形状。"""
+        if not self._require_present_edit():
+            return
+        if self.canvas.is_drawing():
+            self.canvas.cancel_draw()
+        self._end_format_paint(None)
+        cw, ch = self.doc.canvas_size()
+        self._push_history()
+        el = new_shape_element(canvas_w=cw, canvas_h=ch)
+        w, h = 400.0, 240.0
+        el.x = (cw - w) / 2
+        el.y = (ch - h) / 2
+        el.w, el.h = w, h
+        self.canvas.add_element(el)
+        self._set_dirty(True)
+        self._refresh_thumbnail()
+        self._push_hot_update()
+        self.statusBar().showMessage("已插入形状，拖动可移动、拉手柄可改大小", 4000)
+
+    def _toggle_draw_mode(self):
+        """手动画框模式：点一下后在画布上拖出范围（文本/形状二选一）。"""
+        if self.canvas.is_drawing():
+            self.canvas.cancel_draw()
+            self.btn_draw.setChecked(False)
+            self.statusBar().showMessage("已退出手动画框", 2000)
             return
         if not self._require_present_edit():
-            self.btn_shape.blockSignals(True)
-            self.btn_shape.setChecked(False)
-            self.btn_shape.blockSignals(False)
+            self.btn_draw.setChecked(False)
             return
         self._end_format_paint(None)
-        self.btn_text.blockSignals(True)
-        self.btn_text.setChecked(False)
-        self.btn_text.blockSignals(False)
-        self.canvas.begin_draw("shape")
-        self.statusBar().showMessage("拖拽画出形状，Esc 取消", 3000)
+        from ui.themes import BorderlessMenu
+
+        menu = BorderlessMenu(self, theme=self._parent_theme(), min_width=140)
+
+        def _text():
+            self.canvas.begin_draw("text")
+            self.statusBar().showMessage("在画布上拖出文本框", 4000)
+
+        def _shape():
+            self.canvas.begin_draw("shape")
+            self.statusBar().showMessage("在画布上拖出形状", 4000)
+
+        menu.add_item("画文本框", _text)
+        menu.add_item("画形状", _shape)
+        menu.popup_under(self.btn_draw)
 
     def _on_canvas_status(self, text: str):
         self.statusBar().showMessage(text, 4000)
         if not self.canvas.is_drawing():
-            self.btn_text.blockSignals(True)
-            self.btn_shape.blockSignals(True)
-            self.btn_text.setChecked(False)
-            self.btn_shape.setChecked(False)
-            self.btn_text.blockSignals(False)
-            self.btn_shape.blockSignals(False)
+            self.btn_draw.blockSignals(True)
+            self.btn_draw.setChecked(False)
+            self.btn_draw.blockSignals(False)
 
     def _on_rect_drawn(self, kind: str, x: float, y: float, w: float, h: float):
         self.btn_text.blockSignals(True)
@@ -1977,7 +2220,9 @@ class SermonEditorWindow(QWidget):
             el.x, el.y, el.w, el.h = x, y, w, h
             self.canvas.add_element(el)
             eid = el.id
-            QTimer.singleShot(0, lambda i=eid: self._begin_edit_text(i))
+            QTimer.singleShot(
+                0, lambda i=eid: self._begin_edit_text(i, checkpoint=False)
+            )
             self.statusBar().showMessage("打完字后点空白或 Esc，确认到副屏", 4000)
         else:
             el = new_shape_element(canvas_w=cw, canvas_h=ch)
@@ -1987,18 +2232,20 @@ class SermonEditorWindow(QWidget):
             self._sync_live_preview()
         self._set_dirty(True)
 
-    def _begin_edit_text(self, element_id: str):
+    def _begin_edit_text(self, element_id: str, *, checkpoint: bool = True):
         if self._presenting and not self._hold_editor_canvas:
             return
         item = self.canvas._items.get(element_id)
         if item is None or not hasattr(item, "setTextInteractionFlags"):
             self._hold_live_output = False
             return
-        self._on_canvas_edit_started()
         item.setTextInteractionFlags(Qt.TextInteractionFlag.TextEditorInteraction)
-        item.setFocus(Qt.FocusReason.OtherFocusReason)
         if hasattr(item, "_place_cursor_for_edit"):
             item._place_cursor_for_edit()
+        self._on_canvas_edit_started(checkpoint=checkpoint)
+        # 浮动条 show 之后再抢焦点：QGraphicsView 必须先拿到 widget 焦点才能打字
+        self.canvas.setFocus(Qt.FocusReason.OtherFocusReason)
+        item.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def _add_image(self):
         if not self._require_present_edit():
@@ -2255,6 +2502,29 @@ class SermonEditorWindow(QWidget):
         self._set_dirty(True)
         self._refresh_thumbnail()
         self._push_hot_update()
+
+    def _on_context_action(self, action: str):
+        """画布右键就地菜单分发。"""
+        if action == "copy":
+            self._copy_selected()
+        elif action == "paste":
+            self._paste_clipboard()
+        elif action == "delete":
+            self._delete_selected()
+        elif action in ("front", "back", "up", "down"):
+            self._on_layer_reorder(action)
+        elif action == "center_h":
+            self._push_history()
+            self.canvas.align_selected("hcenter", relative="slide")
+            self._set_dirty(True)
+            self._refresh_thumbnail()
+            self._push_hot_update()
+        elif action == "center_v":
+            self._push_history()
+            self.canvas.align_selected("vcenter", relative="slide")
+            self._set_dirty(True)
+            self._refresh_thumbnail()
+            self._push_hot_update()
 
     def _on_canvas_selection(self, element):
         els = self.canvas.selected_elements()
