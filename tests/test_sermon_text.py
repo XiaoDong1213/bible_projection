@@ -37,6 +37,12 @@ class SermonTextTests(unittest.TestCase):
         self.assertFalse(is_text_placeholder(""))
         runs = encode_rich_runs([("在此输入", "#FFFFFF")])
         self.assertTrue(is_text_placeholder(runs))
+        item = QGraphicsTextItem()
+        style = ElementStyle(color="#FFFFFF", font_size=20)
+        apply_text_content(item, "在此输入", style, keep_placeholder=True)
+        self.assertEqual(item.toPlainText(), "在此输入")
+        apply_text_content(item, "在此输入", style, keep_placeholder=False)
+        self.assertEqual(item.toPlainText(), "")
 
     def test_new_text_copies_style(self):
         style = ElementStyle(font_size=36, color="#FFAA00", line_spacing=160)
@@ -123,6 +129,26 @@ class SermonTextTests(unittest.TestCase):
         apply_text_content(item, html, style)
         self.assertEqual(item.toPlainText(), "你好\u3000世界")
         self.assertEqual(plain_from_content(html), "你好\u3000世界")
+
+    def test_selection_color_only_needs_rich_storage(self):
+        """只改选区颜色（正文不变）也必须落成 bp-runs。"""
+        from PyQt6.QtGui import QColor, QTextCharFormat
+        from ui.sermon.editor.canvas import _runs_need_rich_storage
+        from ui.sermon.text_format import document_to_rich_runs, encode_rich_runs_ex, is_rich_runs
+
+        item = QGraphicsTextItem()
+        item.setPlainText("HelloWorld")
+        cur = QTextCursor(item.document())
+        cur.setPosition(0)
+        cur.setPosition(5, QTextCursor.MoveMode.KeepAnchor)
+        fmt = QTextCharFormat()
+        fmt.setForeground(QColor("#FF0000"))
+        cur.mergeCharFormat(fmt)
+        runs = document_to_rich_runs(item.document())
+        self.assertTrue(_runs_need_rich_storage(runs))
+        encoded = encode_rich_runs_ex(runs)
+        self.assertTrue(is_rich_runs(encoded))
+        self.assertIn("#FF0000", encoded.upper())
 
     def test_sample_pptx_group_scale_and_defRPr(self):
         """组合子形状须乘 chExt 缩放；黄字常在 defRPr。"""
