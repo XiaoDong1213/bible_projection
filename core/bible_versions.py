@@ -1,37 +1,30 @@
 """圣经版本（多译本数据库）扫描与切换辅助。
 
-一个版本 = 一个 SQLite 数据库文件。内置版本在 resources/，用户版本放在
-数据目录 bibles/ 子文件夹（安装版 %APPDATA%\\bible_projection\\bibles）。
+一个版本 = 一个 SQLite 数据库文件。仅扫描安装包内置的 resources/，
+不支持用户自行添加译本。
 显示名优先读库内 metadata 表的 name，缺省用文件名。
 """
 
 from __future__ import annotations
 
-import os
 import sqlite3
 from pathlib import Path
 
-from .paths import data_dir, resource_dir
+from .paths import resource_dir
 
-USER_BIBLES_DIRNAME = "bibles"
 _DEFAULT_FILE = "和合本.db"
 
 _METADATA_NAMES = ("name", "version", "版本", "名称", "shortname")
 
 
-def user_bibles_dir() -> Path:
-    return data_dir() / USER_BIBLES_DIRNAME
-
-
 def resolve_bible_path(filename: str) -> Path | None:
-    """按文件名解析版本路径：用户目录优先，其次内置 resources。"""
+    """按文件名解析内置 resources 中的版本路径。"""
     name = str(filename or "").strip()
     if not name:
         return None
-    for base in (user_bibles_dir(), resource_dir()):
-        candidate = base / name
-        if candidate.is_file():
-            return candidate
+    candidate = resource_dir() / name
+    if candidate.is_file():
+        return candidate
     return None
 
 
@@ -60,10 +53,7 @@ def _probe_bible_name(path: Path) -> str:
 
 
 def available_bible_versions() -> list[dict]:
-    """扫描可用版本：[{name, file, path, builtin}]，和合本排最前。
-
-    内置目录（resources/）与用户目录（数据目录 bibles/）下的 .db 都是版本。
-    """
+    """扫描内置版本：[{name, file, path, builtin}]，和合本排最前。"""
     versions: list[dict] = []
     seen: set[str] = set()
 
@@ -81,19 +71,4 @@ def available_bible_versions() -> list[dict]:
         )
     # 和合本排最前
     versions.sort(key=lambda v: (v["file"] != _DEFAULT_FILE, v["file"]))
-
-    user_dir = user_bibles_dir()
-    if user_dir.is_dir():
-        for path in sorted(user_dir.glob("*.db")):
-            if path.name in seen or not path.is_file():
-                continue
-            seen.add(path.name)
-            versions.append(
-                {
-                    "name": _probe_bible_name(path),
-                    "file": path.name,
-                    "path": path,
-                    "builtin": False,
-                }
-            )
     return versions
