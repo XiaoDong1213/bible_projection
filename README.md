@@ -65,7 +65,14 @@
 - 自动清除错误露出的机器串珠（`{{…}}`）与缩写串珠，保留校勘说明。
 - 「清屏」清空主副屏；扩展窗可置顶；窄窗口工具栏自动折行。
 
-投影状态胶囊（单屏时隐藏）：灰=未投影，绿=速度档按键生效，黄=焦点在输入框或其他窗口，红=窗口未激活。
+投影状态胶囊（单屏时隐藏）：
+
+| 颜色 | 含义 |
+| :---: | --- |
+| ⬜ 灰 | 未投影 |
+| 🟢 绿 | 投影中，速度档快捷键生效 |
+| 🟡 黄 | 焦点在输入框或其他窗口，导航快捷键暂不生效 |
+| 🔴 红 | 主窗口未激活 |
 
 ### 快速定位（Enter）
 
@@ -202,17 +209,9 @@ python -m pytest tests -q
 
 ## 贡献者
 
-<p align="center">
-  <a href="https://github.com/XiaoDong1213"><img src="https://github.com/XiaoDong1213.png?size=96" width="72" height="72" alt="XiaoDong1213"></a>
-  &nbsp;&nbsp;&nbsp;
-  <a href="https://github.com/JiangRTTTR"><img src="https://github.com/JiangRTTTR.png?size=96" width="72" height="72" alt="JiangRTTTR"></a>
-</p>
-
-<p align="center">
-  <a href="https://github.com/XiaoDong1213"><b>XiaoDong1213</b></a>
-  &nbsp;·&nbsp;
-  <a href="https://github.com/JiangRTTTR"><b>JiangRTTTR</b></a>
-</p>
+<a href="https://github.com/XiaoDong1213/bible_projection/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=XiaoDong1213/bible_projection" alt="Contributors" />
+</a>
 
 ---
 
