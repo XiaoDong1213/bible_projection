@@ -69,10 +69,10 @@
 
 | 颜色 | 含义 |
 | :---: | --- |
-| ⬜ 灰 | 未投影 |
-| 🟢 绿 | 投影中，速度档快捷键生效 |
-| 🟡 黄 | 焦点在输入框或其他窗口，导航快捷键暂不生效 |
-| 🔴 红 | 主窗口未激活 |
+| ![](docs/readme-assets/dot-gray.svg) 灰 | 未投影 |
+| ![](docs/readme-assets/dot-green.svg) 绿 | 投影中，速度档快捷键生效 |
+| ![](docs/readme-assets/dot-yellow.svg) 黄 | 焦点在输入框或其他窗口，导航快捷键暂不生效 |
+| ![](docs/readme-assets/dot-red.svg) 红 | 主窗口未激活 |
 
 ### 快速定位（Enter）
 
@@ -209,9 +209,19 @@ python -m pytest tests -q
 
 ## 贡献者
 
-<a href="https://github.com/XiaoDong1213/bible_projection/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=XiaoDong1213/bible_projection" alt="Contributors" />
-</a>
+<p align="center">
+  <a href="https://github.com/XiaoDong1213">
+    <img src="https://avatars.githubusercontent.com/u/162651912?s=256&v=4" width="96" height="96" alt="XiaoDong1213"/>
+  </a>
+  &emsp;&emsp;
+  <a href="https://github.com/JiangRTTTR">
+    <img src="https://avatars.githubusercontent.com/u/203262448?s=256&v=4" width="96" height="96" alt="JiangRTTTR"/>
+  </a>
+  <br/><br/>
+  <a href="https://github.com/XiaoDong1213">XiaoDong1213</a>
+  &emsp;·&emsp;
+  <a href="https://github.com/JiangRTTTR">JiangRTTTR</a>
+</p>
 
 ---
 
