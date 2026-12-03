@@ -209,19 +209,9 @@ python -m pytest tests -q
 
 ## 贡献者
 
-<p align="center">
-  <a href="https://github.com/XiaoDong1213">
-    <img src="https://avatars.githubusercontent.com/u/162651912?s=256&v=4" width="96" height="96" alt="XiaoDong1213"/>
-  </a>
-  &emsp;&emsp;
-  <a href="https://github.com/JiangRTTTR">
-    <img src="https://avatars.githubusercontent.com/u/203262448?s=256&v=4" width="96" height="96" alt="JiangRTTTR"/>
-  </a>
-  <br/><br/>
-  <a href="https://github.com/XiaoDong1213">XiaoDong1213</a>
-  &emsp;·&emsp;
-  <a href="https://github.com/JiangRTTTR">JiangRTTTR</a>
-</p>
+<a href="https://github.com/XiaoDong1213/bible_projection/graphs/contributors">
+  <img src="docs/readme-assets/contributors.svg" alt="Contributors" width="168" height="72" />
+</a>
 
 ---
 
