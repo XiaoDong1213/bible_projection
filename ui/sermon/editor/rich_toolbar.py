@@ -6,6 +6,8 @@ QTextCursor 选区应用 QTextCharFormat；失焦/退出文字编辑时隐藏。
 
 from __future__ import annotations
 
+import logging
+
 from PyQt6.QtCore import QEvent, QTimer, Qt, pyqtSignal
 from PyQt6.QtGui import (
     QBrush,
@@ -29,6 +31,8 @@ from ui.sermon.fonts import (
     set_font_combo_family,
 )
 from ui.sermon.styles import SermonComboBox
+
+logger = logging.getLogger(__name__)
 
 
 class RichFormatToolbar(QWidget):
@@ -347,6 +351,12 @@ class RichFormatToolbar(QWidget):
                 start, end, lambda f: f.setForeground(QBrush(color))
             )
             if not ok:
+                logger.warning(
+                    "rich toolbar: 颜色写回失败 range=%s..%s color=%s",
+                    start,
+                    end,
+                    color.name(),
+                )
                 return
             self._color_override = color.name().upper()
             self.color_btn.setStyleSheet(

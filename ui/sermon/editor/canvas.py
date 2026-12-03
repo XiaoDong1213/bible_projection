@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 from PyQt6.QtCore import QPointF, QRectF, Qt, pyqtSignal
@@ -40,6 +41,8 @@ from ui.sermon.text_format import (
     plain_from_content,
     resolve_qfont,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def _runs_need_rich_storage(runs: list[dict]) -> bool:
@@ -1007,6 +1010,9 @@ class SlideCanvas(QGraphicsView):
                 try:
                     runs = document_to_rich_runs(item.document())
                 except Exception:
+                    logger.exception(
+                        "commit_geometry: rich-run 提取失败 el=%s", el.id
+                    )
                     runs = []
                 # 仅改颜色/粗体时 plain 不变，也必须把 QTextDocument 格式写回，
                 # 否则一点空白或刷新就恢复旧色。

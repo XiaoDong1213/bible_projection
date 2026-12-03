@@ -56,6 +56,9 @@ from core.sermon.templates import TemplateStore
 
 logger = logging.getLogger(__name__)
 
+# 导入 / 导出 PPTX 共用（勿再散写两份字面量）
+PPTX_FILTER = "PPTX 文件 (*.pptx)"
+
 from .anim_panel import AnimPanel
 from .canvas import SlideCanvas
 from .property_panel import BackgroundPanel, PropertyPanel
@@ -1642,7 +1645,7 @@ class SermonEditorWindow(QWidget):
         if not self._confirm_discard():
             return
         path, _ = QFileDialog.getOpenFileName(
-            self, "导入 PPTX", "", "PPTX 文件 (*.pptx)"
+            self, "导入 PPTX", "", PPTX_FILTER
         )
         if not path:
             return
@@ -1674,7 +1677,7 @@ class SermonEditorWindow(QWidget):
             self,
             "导出 PPTX",
             f"{self.doc.title or '讲篇'}.pptx",
-            "PPTX 文件 (*.pptx)",
+            PPTX_FILTER,
         )
         if not path:
             return

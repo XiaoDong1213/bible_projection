@@ -6,10 +6,10 @@ __pycache__/
 venv/
 *.egg-info/
 
-# 本地配置与运行产物
+# 本地配置与运行产物（勿当源码提交）
 config.ini
 sermons/
-templates/
+templates/          # 运行期讲篇模板缓存，不是源码
 
 # PyInstaller / Inno 产物
 build/
@@ -19,11 +19,13 @@ dist_installer/
 # Codegraph 本地索引
 .codegraph/
 
-# 本地临时
+# 本地临时 / 误放目录
+%TEMP%/
 .local_backup_keep/
 _tmp_*.py
 _patch_*.py
 _bootstrap_*.py
+.pytest_cache/
 
 # 编辑器 / 系统
 .idea/

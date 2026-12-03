@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 
 from PyQt6.QtCore import Qt
@@ -16,6 +17,8 @@ from PyQt6.QtGui import (
     QTextFormat,
 )
 from PyQt6.QtWidgets import QGraphicsTextItem
+
+logger = logging.getLogger(__name__)
 
 TEXT_PLACEHOLDERS = frozenset({"在此输入", "双击编辑文字"})
 # 旧版多色 HTML（仍可读）；新导入用 bp-runs
@@ -200,14 +203,14 @@ def document_to_rich_runs(document) -> list[dict]:
                         if color.isValid():
                             run["c"] = color.name().upper()
                 except Exception:
-                    pass
+                    logger.debug("document_to_rich_runs: 读颜色失败", exc_info=True)
                 # fontFamily() 在部分 PyQt6/片段状态下会原生崩溃；走 font().family()
                 try:
                     family = fmt.font().family()
                     if family:
                         run["f"] = family
                 except Exception:
-                    pass
+                    logger.debug("document_to_rich_runs: 读字体失败", exc_info=True)
                 try:
                     size = int(fmt.property(QTextFormat.Property.FontPixelSize) or 0)
                     if size <= 0:
@@ -215,7 +218,7 @@ def document_to_rich_runs(document) -> list[dict]:
                     if size > 0:
                         run["s"] = size
                 except Exception:
-                    pass
+                    logger.debug("document_to_rich_runs: 读字号失败", exc_info=True)
                 try:
                     weight = int(fmt.fontWeight())
                     if weight >= int(QFont.Weight.Bold):
@@ -223,12 +226,12 @@ def document_to_rich_runs(document) -> list[dict]:
                     elif weight <= int(QFont.Weight.Normal):
                         run["b"] = False
                 except Exception:
-                    pass
+                    logger.debug("document_to_rich_runs: 读粗体失败", exc_info=True)
                 try:
                     if fmt.fontItalic():
                         run["i"] = True
                 except Exception:
-                    pass
+                    logger.debug("document_to_rich_runs: 读斜体失败", exc_info=True)
                 out.append(run)
             it += 1
         block = block.next()

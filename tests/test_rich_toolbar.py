@@ -5,6 +5,7 @@ from __future__ import annotations
 import inspect
 import sys
 import unittest
+from unittest.mock import patch
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QBrush, QColor, QFont, QTextCursor, QTextFormat
@@ -110,6 +111,37 @@ class RichToolbarTests(unittest.TestCase):
         self.assertEqual(fmt.property(QTextFormat.Property.FontPixelSize), 72)
         self.assertGreaterEqual(int(fmt.fontWeight()), int(QFont.Weight.Bold))
         self.assertEqual(fmt.foreground().color().name().upper(), "#FF0000")
+
+    def test_color_dialog_applies_stashed_range(self):
+        """模态 getColor 会清选区：必须用 stash 的起止位置上色。"""
+        item = QGraphicsTextItem()
+        item.setPlainText("HelloWorld")
+        item.setDefaultTextColor(QColor("#FFFFFF"))
+        item.setFont(QFont("Arial", 20))
+        item.setTextInteractionFlags(Qt.TextInteractionFlag.TextEditorInteraction)
+        cur = item.textCursor()
+        cur.setPosition(0)
+        cur.setPosition(5, QTextCursor.MoveMode.KeepAnchor)
+        item.setTextCursor(cur)
+
+        tb = RichFormatToolbar()
+        tb.attach(item)
+        tb._stash_selection()
+        # 模拟对话框抢走焦点后选区被清
+        cleared = item.textCursor()
+        cleared.clearSelection()
+        item.setTextCursor(cleared)
+        self.assertFalse(item.textCursor().hasSelection())
+
+        with patch(
+            "ui.sermon.editor.rich_toolbar.QColorDialog.getColor",
+            return_value=QColor("#00AA55"),
+        ):
+            tb._on_color()
+
+        runs = document_to_rich_runs(item.document())
+        self.assertTrue(any(r.get("c") == "#00AA55" for r in runs))
+        self.assertEqual(tb._color_override, "#00AA55")
 
 
 if __name__ == "__main__":
