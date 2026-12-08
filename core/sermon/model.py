@@ -343,7 +343,23 @@ class Slide:
     transition: SlideTransition = field(default_factory=SlideTransition)
 
     def sorted_animations(self) -> list[AnimStep]:
-        return sorted(self.animations, key=lambda a: (a.order, a.id))
+        """按播放顺序排列动画。
+
+        同一 order 内（如 PPT 组合拆出的 on_click 主项 + with_previous 同时项）
+        不能按随机 id 排——那会导致文字排在编号前面、每次导入顺序都随机。
+        改为：trigger 优先级（on_click → after_previous → with_previous）+ 元素 z 序。
+        """
+        z_by_id = {e.id: e.z for e in self.elements}
+        trigger_rank = {"on_click": 0, "after_previous": 1, "with_previous": 2}
+        return sorted(
+            self.animations,
+            key=lambda a: (
+                a.order,
+                trigger_rank.get(a.trigger, 0),
+                z_by_id.get(a.element_id, 0),
+                a.id,
+            ),
+        )
 
     def to_dict(self) -> dict[str, Any]:
         return {
