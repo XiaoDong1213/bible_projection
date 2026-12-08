@@ -66,6 +66,8 @@ from .slide_list import SlideListWidget
 from .transition_panel import TransitionPanel
 from ui.sermon.player.stage import SlideStage
 from ui.sermon.styles import SermonComboBox, apply_sermon_theme
+from ui.sermon.fonts import clear_font_list_cache
+from ui.sermon.text_format import clear_font_cache
 
 
 class SermonEditorWindow(QWidget):
@@ -1532,6 +1534,10 @@ class SermonEditorWindow(QWidget):
             # 旧文档从未存过包：其工作副本列入待清理集合
             self._unsaved_workdirs.add(old_doc_id)
         self.doc = doc
+        # 加载文档时刷新字体缓存：避免 app 启动早期字体未就绪时缓存了残缺列表，
+        # 导致 PPT 字体名（如阿里巴巴普惠体）一直识别不出来、回退微软雅黑
+        clear_font_cache()
+        clear_font_list_cache()
         self._slide_index = 0
         self._undo_stack.clear()
         self._redo_stack.clear()
@@ -2457,11 +2463,15 @@ class SermonEditorWindow(QWidget):
         els = [e for e in els if e is not None]
         if not els:
             return
+        # 先把属性面板的改动同步到画布 item，再做历史快照。
+        # 顺序不能反：_push_history 会调 canvas.commit_geometry()，
+        # 它从画布 item 的 QTextDocument 提取样式写回 model；若此时 item 还是旧样式，
+        # 会把属性面板刚改好的字体/颜色/粗体覆盖回旧值（用户看到"改了没反应"）。
+        self.canvas.update_elements_from_model(els)
         if not self._restoring and not getattr(self, "_props_hist_armed", False):
             self._push_history()
             self._props_hist_armed = True
             QTimer.singleShot(700, lambda: setattr(self, "_props_hist_armed", False))
-        self.canvas.update_elements_from_model(els)
         for el in els:
             if el.type == "text":
                 self._remember_text_style(el)

@@ -89,6 +89,12 @@ def installed_families() -> list[str]:
     return _families_cache
 
 
+def clear_font_list_cache() -> None:
+    """清空字体列表缓存，字体加载完成后调用可重新枚举。"""
+    global _families_cache
+    _families_cache = None
+
+
 def populate_font_combo(combo: QComboBox) -> None:
     """填充字体下拉：显示中文名，UserRole 存真实族名；英文别名不重复列出。"""
     families = installed_families()
@@ -108,6 +114,9 @@ def populate_font_combo(combo: QComboBox) -> None:
         if disp in seen_display:
             return
         combo.addItem(disp, real)
+        # item 带 tooltip：列表项被 ElideRight 截断时，悬停能看到完整字体名
+        tip = disp if disp == real else f"{disp}\n系统族名：{real}"
+        combo.setItemData(combo.count() - 1, tip, Qt.ItemDataRole.ToolTipRole)
         seen_real.add(real)
         seen_display.add(disp)
 

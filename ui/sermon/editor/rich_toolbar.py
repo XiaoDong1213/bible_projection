@@ -26,6 +26,7 @@ from PyQt6.QtWidgets import (
 )
 
 from ui.sermon.fonts import (
+    display_font_name,
     font_combo_family,
     populate_font_combo,
     set_font_combo_family,
@@ -58,10 +59,12 @@ class RichFormatToolbar(QWidget):
         # 与属性面板共用字体列表（中文显示名 + 真实族名）
         self.font_combo = SermonComboBox(searchable=True)
         self.font_combo.setObjectName("sermonRichFont")
-        self.font_combo.setMinimumWidth(150)
-        self.font_combo.setMaximumWidth(180)
+        self.font_combo.setMinimumWidth(220)
+        self.font_combo.setMaximumWidth(260)
         populate_font_combo(self.font_combo)
         self.font_combo.currentIndexChanged.connect(self._on_font_index)
+        # 当前字体名可能被截断，悬停显示完整名称
+        self.font_combo.currentIndexChanged.connect(lambda _i: self._update_font_tip())
         self.font_combo.popup_opened.connect(self._on_font_popup_opened)
         self.font_combo.popup_closed.connect(self._on_font_popup_closed)
         row.addWidget(self.font_combo)
@@ -256,6 +259,18 @@ class RichFormatToolbar(QWidget):
         except Exception:
             return None
 
+    def _update_font_tip(self, family: str | None = None):
+        """字体名太长显示不全时，悬停 tooltip 给出完整名称。"""
+        fam = family or font_combo_family(self.font_combo)
+        if not fam:
+            self.font_combo.setToolTip("字体")
+            return
+        disp = display_font_name(fam)
+        if disp == fam:
+            self.font_combo.setToolTip(f"字体：{fam}")
+        else:
+            self.font_combo.setToolTip(f"字体：{disp}\n系统族名：{fam}")
+
     def _on_font_index(self, index: int):
         if index < 0 or self._updating:
             return
@@ -279,6 +294,7 @@ class RichFormatToolbar(QWidget):
                 fam = ""
             if fam:
                 set_font_combo_family(self.font_combo, fam)
+                self._update_font_tip(fam)
             try:
                 sz = int(fmt.property(QTextFormat.Property.FontPixelSize) or 0)
             except Exception:
