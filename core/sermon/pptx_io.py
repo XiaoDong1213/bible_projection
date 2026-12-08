@@ -622,6 +622,11 @@ def _text_style_from_shape(shape, sx: float = 1.0) -> ElementStyle:
                 style.bold = True
             elif font.bold is not None:
                 style.bold = bool(font.bold)
+            else:
+                # run 未显式写 b → 继承段落 defRPr（课件整段加粗常写在这里）
+                para_bold = _para_def_bold(chosen_para)
+                if para_bold is not None:
+                    style.bold = para_bold
             if font.italic is not None:
                 style.italic = bool(font.italic)
             if fname:
@@ -753,6 +758,31 @@ def _para_def_color_hex(paragraph) -> str | None:
         return None
 
 
+def _para_def_bold(paragraph) -> bool | None:
+    """段落 defRPr / endParaRPr 上的默认加粗。
+
+    很多 PPT（本讲篇课件）把整段加粗写在 pPr/defRPr 的 b="1"，
+    run 的 rPr 不写 b（表示继承）。python-pptx 的 run.font.bold 读不到
+    这个继承值（返回 None），导入器若只看 run 就会把加粗全丢。
+    """
+    try:
+        ns_a = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
+        p = paragraph._p
+        p_pr = p.find(f"{ns_a}pPr")
+        if p_pr is not None:
+            d = p_pr.find(f"{ns_a}defRPr")
+            if d is not None and d.get("b") in ("1", "true"):
+                return True
+            if d is not None and d.get("b") in ("0", "false"):
+                return False
+        end = p.find(f"{ns_a}endParaRPr")
+        if end is not None and end.get("b") in ("1", "true"):
+            return True
+    except Exception:
+        pass
+    return None
+
+
 def _run_color_hex(run) -> str | None:
     """单个 run 的颜色；空 solidFill（继承）返回 None。"""
     try:
@@ -853,6 +883,8 @@ def _shape_text_content(shape, sx: float = 1.0) -> tuple[str, ElementStyle]:
             para_color = (
                 _para_def_color_hex(p) or default_color
             )
+            # 段落 defRPr 的加粗：run 未显式写 b 时继承它（源 PPT 的加粗多写在这里）
+            para_bold = _para_def_bold(p)
             if pi > 0:
                 runs.append({"t": "\n", "c": para_color})
             try:
@@ -884,6 +916,9 @@ def _shape_text_content(shape, sx: float = 1.0) -> tuple[str, ElementStyle]:
                         bold = True
                     elif r_pr is not None and r_pr.get("b") in ("0", "false"):
                         bold = False
+                    else:
+                        # run 未显式写 b → 继承段落 defRPr 的加粗
+                        bold = para_bold
                     italic = None
                     if r_pr is not None and r_pr.get("i") in ("1", "true"):
                         italic = True
