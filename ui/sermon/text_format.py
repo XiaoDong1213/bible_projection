@@ -259,6 +259,38 @@ def recolor_rich_runs(content: str | None, color: str) -> str | None:
     return encode_rich_runs_ex(runs)
 
 
+def restyle_rich_runs(content: str | None, **fields) -> str | None:
+    """把富文本 content 里每个 run 的指定样式字段统一改写。
+
+    用于属性面板改整框样式：富文本 run 各自带 f/s/c/b/i，渲染时这些字段
+    优先于整框 style，所以只写 style.* 不生效，必须同步改写每个 run。
+
+    fields 支持: f(字体), s(字号), c(颜色), b(粗体), i(斜体)。
+    非富文本内容返回 None（调用方只改 style.* 即可）。
+    """
+    raw = content or ""
+    if not is_rich_runs(raw):
+        return None
+    runs = parse_rich_runs_ex(raw)
+    if not runs:
+        return None
+    key_map = {"font_family": "f", "font_size": "s", "color": "c", "bold": "b", "italic": "i"}
+    updates: dict[str, object] = {}
+    for k, v in fields.items():
+        rk = key_map.get(k, k)
+        if rk not in ("f", "s", "c", "b", "i"):
+            continue
+        if rk == "c" and v and not str(v).startswith("#"):
+            v = f"#{v}"
+        updates[rk] = v
+    if not updates:
+        return None
+    for r in runs:
+        for rk, v in updates.items():
+            r[rk] = v
+    return encode_rich_runs_ex(runs)
+
+
 def content_is_multistyle(content: str | None) -> bool:
     """content 是否含真正多格式（多 run，或带字体/字号/颜色字段）。"""
     runs = parse_rich_runs_ex(content)
@@ -326,14 +358,29 @@ _INSTALLED_CACHE: list[str] | None = None
 
 def _installed_families() -> list[str]:
     """本机字体列表（缓存）。QFontDatabase.families() 每次调用很慢，
-    富文本每个 run 都要查字体，不缓存会导致翻页明显卡顿。"""
+    富文本每个 run 都要查字体，不缓存会导致翻页明显卡顿。
+
+    注意：字体可能在 app 启动后才加载完（如用户字体目录延迟扫描）。
+    若首次查到空/极少字体，不写入缓存，下次重查，避免永久缓存残缺列表。
+    """
     global _INSTALLED_CACHE
     if _INSTALLED_CACHE is None:
         try:
-            _INSTALLED_CACHE = list(QFontDatabase.families())
+            found = list(QFontDatabase.families())
         except Exception:
-            _INSTALLED_CACHE = []
+            found = []
+        # 只有拿到足够多的字体才缓存；空/残缺列表不缓存，留待后续重查
+        if len(found) >= 3:
+            _INSTALLED_CACHE = found
+        return found
     return _INSTALLED_CACHE
+
+
+def clear_font_cache() -> None:
+    """清空字体解析缓存。字体加载完成后调用可让映射重新生效。"""
+    global _INSTALLED_CACHE
+    _INSTALLED_CACHE = None
+    _FAMILY_CACHE.clear()
 
 
 def _pick_installed_family(candidates: list[str]) -> str:
@@ -449,6 +496,12 @@ def _apply_runs(item: QGraphicsTextItem, runs, style) -> None:
             italic=run.get("i", base_italic),
         )
         fmt.setFont(font)
+        # 关键：QTextCharFormat 的字体属性分开存，setFont 只设整体 QFont，
+        # 旧的 fontFamily 直接属性会残留、盖住新字体。必须显式逐个写属性。
+        fmt.setFontFamily(font.family())
+        fmt.setProperty(QTextFormat.Property.FontPixelSize, max(8, int(run.get("s", base_size))))
+        fmt.setFontWeight(int(font.weight()))
+        fmt.setFontItalic(bool(font.italic()))
         qc = QColor(run.get("c", base_color))
         if not qc.isValid():
             qc = QColor(base_color)

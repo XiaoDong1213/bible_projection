@@ -20,7 +20,7 @@ from PyQt6.QtWidgets import (
 from core.sermon.model import Background, Element, Slide
 from ui.sermon.fonts import font_combo_family, populate_font_combo, set_font_combo_family
 from ui.sermon.styles import SermonComboBox
-from ui.sermon.text_format import recolor_rich_runs
+from ui.sermon.text_format import restyle_rich_runs
 
 _TYPE_LABELS = {
     "text": "文本",
@@ -684,20 +684,28 @@ class PropertyPanel(QWidget):
             elif key == "h":
                 el.h = float(max(1, self.spin_h.value()))
             elif el.type == "text":
+                # 富文本 run 自带 f/s/c/b/i 且优先于整框 style，
+                # 改样式时必须同步改写每个 run，否则看着没反应
+                run_fields: dict[str, object] = {}
                 if key == "font_family":
                     el.style.font_family = font_combo_family(self.font_family)
+                    run_fields["f"] = el.style.font_family
                 elif key == "font_size":
                     el.style.font_size = int(self.font_size.value())
+                    run_fields["s"] = el.style.font_size
                 elif key == "font_color":
                     el.style.color = self._font_color
-                    # 富文本每个 run 自带颜色，会盖住整框颜色；同步改写
-                    new_content = recolor_rich_runs(el.content, self._font_color)
-                    if new_content is not None:
-                        el.content = new_content
+                    run_fields["c"] = self._font_color
                 elif key == "bold":
                     el.style.bold = self.bold_btn.isChecked()
+                    run_fields["b"] = el.style.bold
                 elif key == "italic":
                     el.style.italic = self.italic_btn.isChecked()
+                    run_fields["i"] = el.style.italic
+                if run_fields:
+                    new_content = restyle_rich_runs(el.content, **run_fields)
+                    if new_content is not None:
+                        el.content = new_content
                 elif key == "wrap":
                     el.style.wrap = self.wrap_btn.isChecked()
                 elif key == "align":
@@ -712,7 +720,12 @@ class PropertyPanel(QWidget):
                 elif key == "opacity":
                     el.style.opacity = max(0.0, min(1.0, self.opacity.value() / 100.0))
 
-    def _write_all_from_ui(self, el: Element) -> None:
+    def _write_all_from_ui(self, el: Element, sync_run_keys: tuple[str, ...] = ()) -> None:
+        """从所有控件写回元素。
+
+        sync_run_keys: 本次确实被用户改动的样式键，需要同步到富文本 run。
+        改坐标等其它操作传空，避免抹掉文字的多格式。
+        """
         el.x = float(self.spin_x.value())
         el.y = float(self.spin_y.value())
         el.w = float(max(1, self.spin_w.value()))
@@ -726,6 +739,23 @@ class PropertyPanel(QWidget):
             el.style.align = str(self.align.currentData() or "left")
             el.style.wrap = self.wrap_btn.isChecked()
             el.style.line_spacing = int(self.line_spacing.value())
+            # 仅同步用户本次真正改动的样式字段到富文本 run
+            run_field_map = {
+                "font_family": ("f", el.style.font_family),
+                "font_size": ("s", el.style.font_size),
+                "font_color": ("c", self._font_color),
+                "bold": ("b", el.style.bold),
+                "italic": ("i", el.style.italic),
+            }
+            sync = {}
+            for k in sync_run_keys:
+                if k in run_field_map:
+                    rk, val = run_field_map[k]
+                    sync[rk] = val
+            if sync:
+                new_content = restyle_rich_runs(el.content, **sync)
+                if new_content is not None:
+                    el.content = new_content
         elif el.type == "shape":
             el.shape = str(self.shape_kind.currentData() or "rect")
             el.style.color = self._fill_color
@@ -751,7 +781,9 @@ class PropertyPanel(QWidget):
         if not targets:
             return
         if len(targets) == 1:
-            self._write_all_from_ui(targets[0])
+            # 单选：全量写回 UI 值，但只把本次真正改动的样式同步到富文本 run
+            keys = self._keys_for_sender(self.sender())
+            self._write_all_from_ui(targets[0], keys)
             self.element_changed.emit(targets[0])
             return
         keys = self._keys_for_sender(self.sender())
