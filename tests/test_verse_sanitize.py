@@ -1,5 +1,6 @@
 """正文串珠载荷 {{[…]} }：剥机器块与紧随引用，保留校勘注。"""
 
+import re
 from pathlib import Path
 
 from core.database import BibleDatabase, sanitize_verse_text
@@ -108,6 +109,53 @@ def test_sanitize_strips_dunhao_abbrev_list():
     assert "尼9:15" not in out
     assert "诗78:24" not in out
     assert out.endswith("给他们吃。”。”")
+
+
+def test_sanitize_comma_chapter_verse_list():
+    """逗号后省略书名、重起章:节：创1:27,5:2 / 创12:3,22:18,26:4,28:14。"""
+    for tail, tail_punct in [
+        ("创1:27,5:2，", "，"),
+        ("利5:11,12:8。", "。"),
+        ("利13:49,14:2，", "，"),
+        ("创12:3,22:18,26:4,28:14", ""),
+    ]:
+        raw = "正文" + '{{[{"b":1,"c":1,"v":"1"}]}}' + tail + "后续"
+        out = sanitize_verse_text(raw)
+        assert out == "正文" + tail_punct + "后续", (tail, out)
+        assert ":" not in out and "{" not in out
+
+
+def test_sanitize_range_then_comma_verse():
+    """区间之后跟节号列举：申5:17-19,21。"""
+    raw = (
+        "不可贪婪，"
+        '{{[{"b":2,"c":20,"v":"13-17"},{"b":5,"c":5,"v":"17-19,21"}]}}'
+        "出20:13-17;申5:17-19,21或有别的诫命，"
+    )
+    out = sanitize_verse_text(raw)
+    assert out == "不可贪婪，或有别的诫命，"
+    assert ":21" not in out and ",21" not in out
+
+
+def test_cuv_comma_xref_live():
+    """和合本中曾残留半截引用的 5 节，按展示路径复查。"""
+    if not _CUV.is_file():
+        return
+    db = BibleDatabase(str(_CUV))
+    for book, chapter, verse, expected_tail in [
+        ("马太福音", 19, 4, "造男造女，"),
+        ("路加福音", 2, 24, "献祭。"),
+        ("路加福音", 5, 14, "献上礼物，对众人作证据。”"),
+        ("使徒行传", 3, 25, "后裔得福。’"),
+        ("罗马书", 13, 9, "不可贪婪，或有别的诫命，"),
+    ]:
+        _, text, *_ = next(
+            r for r in db.get_logical_verses(book, chapter, verse, verse)
+        )
+        assert "{" not in text and "}" not in text, (book, chapter, verse, text)
+        assert expected_tail in text, (book, chapter, verse, text[-80:])
+        assert not re.search(r"\d\s*[:：]\s*\d", text), (book, chapter, verse, text)
+    db.close()
 
 
 def test_cuv_genesis_james_samuel_live():
