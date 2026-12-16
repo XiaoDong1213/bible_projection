@@ -73,6 +73,43 @@ def test_sanitize_multi_abbrev_list():
     assert out.endswith("，又说") or "，又说" in out
 
 
+def test_sanitize_strips_abbrev_with_space():
+    """汉字与数字间带空格的缩写引用也要剥（可1:2「玛 3:1」）。"""
+    raw = (
+        '正如先知以赛亚书上记着说：“看哪，我要差遣我的使者在你前面，预备道路。'
+        '{{[{"b":39,"c":3,"v":"1"}]}}玛 3:1'
+    )
+    out = sanitize_verse_text(raw)
+    assert "{{" not in out
+    assert "玛 3:1" not in out
+    assert out.endswith("预备道路。")
+
+
+def test_sanitize_strips_abbrev_with_space_range():
+    """带空格且含区间的缩写（徒7:43「摩 5:25-27」）。"""
+    raw = '把你们迁到巴比伦外去。’{{[{"b":30,"c":5,"v":"25-27"}]}}摩 5:25-27'
+    out = sanitize_verse_text(raw)
+    assert "{{" not in out
+    assert "摩 5:25-27" not in out
+    assert out.endswith("把你们迁到巴比伦外去。’")
+
+
+def test_sanitize_strips_dunhao_abbrev_list():
+    """列举用顿号的缩写串（约6:31「出16:4、15;尼9:15;…」）。"""
+    raw = (
+        '如经上写着说：“他从天上赐下粮来给他们吃。”'
+        '{{[{"b":2,"c":16,"v":"4,15"},{"b":16,"c":9,"v":"15"},'
+        '{"b":19,"c":78,"v":"24"},{"b":19,"c":105,"v":"40"}]}}'
+        '出16:4、15;尼9:15;诗78:24;105:40。”'
+    )
+    out = sanitize_verse_text(raw)
+    assert "{{" not in out
+    assert "出16:4" not in out
+    assert "尼9:15" not in out
+    assert "诗78:24" not in out
+    assert out.endswith("给他们吃。”。”")
+
+
 def test_cuv_genesis_james_samuel_live():
     if not _CUV.is_file():
         return
